@@ -1,0 +1,71 @@
+<?php
+
+namespace Manggcen\ManggdbBackup;
+
+use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Filesystem\FilesystemAdapter;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\ServiceProvider;
+use League\Flysystem\Filesystem;
+use Manggcen\ManggdbBackup\GoogleDrive\DriveClient;
+use Manggcen\ManggdbBackup\GoogleDrive\GoogleDriveAdapter;
+use Manggcen\ManggdbBackup\Support\Panel;
+use Manggcen\ManggdbBackup\Support\Settings;
+
+class ManggdbBackupServiceProvider extends ServiceProvider
+{
+    public function register(): void
+    {
+        $this->mergeConfigFrom(__DIR__.'/../config/manggdb-backup.php', 'manggdb-backup');
+
+        $this->app->singleton(Settings::class);
+        $this->app->singleton(Panel::class);
+    }
+
+    public function boot(): void
+    {
+        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        $this->loadViewsFrom(__DIR__.'/../resources/views', 'manggdb-backup');
+        $this->loadRoutesFrom(__DIR__.'/../routes/web.php');
+
+        Storage::extend('manggdb-google', function ($app, array $config) {
+            $adapter = new GoogleDriveAdapter(
+                new DriveClient((string) ($config['client_id'] ?? ''), (string) ($config['client_secret'] ?? ''), (string) ($config['refresh_token'] ?? '')),
+                (string) (($config['folder_id'] ?? '') ?: 'root'),
+            );
+
+            return new FilesystemAdapter(new Filesystem($adapter, $config), $adapter, $config);
+        });
+
+        if ($this->app->runningInConsole()) {
+            $this->publishes([
+                __DIR__.'/../config/manggdb-backup.php' => config_path('manggdb-backup.php'),
+            ], 'manggdb-backup-config');
+
+            $this->publishes([
+                __DIR__.'/../resources/views' => resource_path('views/vendor/manggdb-backup'),
+            ], 'manggdb-backup-views');
+
+            $this->commands([
+                Commands\InstallCommand::class,
+                Commands\RunCommand::class,
+                Commands\TickCommand::class,
+                Commands\ListCommand::class,
+                Commands\CleanCommand::class,
+                Commands\CheckCommand::class,
+                Commands\RestoreCommand::class,
+                Commands\VerifyCommand::class,
+                Commands\PanelCommand::class,
+                Commands\GdriveAuthCommand::class,
+            ]);
+        }
+
+        if (config('manggdb-backup.schedule.enabled')) {
+            // Dicek tiap menit, bukan dailyAt(): tick sendiri yang menentukan perlu backup atau
+            // tidak, supaya backup yang terlewat (server mati di jamnya) tetap jalan belakangan.
+            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
+                $schedule->command('manggdb-backup:tick')->everyMinute()->runInBackground();
+            });
+        }
+    }
+}

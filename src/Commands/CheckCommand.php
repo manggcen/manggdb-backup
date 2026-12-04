@@ -1,0 +1,206 @@
+<?php
+
+namespace Manggcen\ManggdbBackup\Commands;
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Manggcen\ManggdbBackup\BackupScheduler;
+use Manggcen\ManggdbBackup\Dumpers\DumperFactory;
+use Manggcen\ManggdbBackup\Dumpers\FallbackMysqlDumper;
+use Manggcen\ManggdbBackup\Dumpers\MysqlDumper;
+use Manggcen\ManggdbBackup\Exceptions\ClientIncompatibleException;
+use Manggcen\ManggdbBackup\Dumpers\PhpMysqlDumper;
+use Manggcen\ManggdbBackup\Restore\Restorer;
+use Manggcen\ManggdbBackup\Support\Archiver;
+use Manggcen\ManggdbBackup\Support\DatabaseConfig;
+use Manggcen\ManggdbBackup\Support\Paths;
+use Manggcen\ManggdbBackup\Support\StreamingProcess;
+use Throwable;
+
+class CheckCommand extends PackageCommand
+{
+    protected $signature = 'manggdb-backup:check';
+
+    protected $description = 'Periksa apakah server ini siap menjalankan backup (program dump, koneksi, tujuan simpan, jadwal).';
+
+    private bool $failed = false;
+
+    public function handle(DumperFactory $dumpers): int
+    {
+        $this->components->info('Server');
+        $this->result('PHP '.PHP_VERSION, version_compare(PHP_VERSION, '8.2.0', '>='), 'butuh PHP 8.2 atau lebih baru');
+        $this->result('Ekstensi zlib', extension_loaded('zlib'));
+        $this->result('proc_open (untuk menjalankan mysqldump/pg_dump)', StreamingProcess::canRun(), 'dimatikan lewat disable_functions');
+        $this->checkTemporaryDirectory();
+
+        $this->components->info('Password backup');
+        if ((string) config('manggdb-backup.password') === '') {
+            $this->warnLine('Belum diisi (MANGGDB_BACKUP_PASSWORD): backup bisa dibuka siapa saja yang mendapat filenya');
+        } else {
+            $this->result('Zip AES-256', Archiver::supportsEncryption(), 'ekstensi PHP zip tidak ada atau tidak mendukung AES-256');
+        }
+
+        $this->components->info('Database');
+        $connections = (array) config('manggdb-backup.connections', []);
+        if ($connections === []) {
+            $this->result('Koneksi', false, 'MANGGDB_BACKUP_CONNECTIONS kosong');
+        }
+        foreach ($connections as $connection) {
+            $this->checkConnection($connection, $dumpers);
+        }
+
+        $this->components->info('Tujuan simpan');
+        $disks = (array) config('manggdb-backup.disks', []);
+        if ($disks === []) {
+            $this->result('Disk', false, 'MANGGDB_BACKUP_DISKS kosong');
+        }
+        foreach ($disks as $disk) {
+            $this->checkDisk($disk);
+        }
+
+        $this->components->info('Jadwal');
+        $this->checkSchedule();
+
+        $this->newLine();
+        $this->failed
+            ? $this->components->error('Ada yang perlu diperbaiki sebelum backup bisa berjalan.')
+            : $this->components->info('Siap backup.');
+
+        return $this->failed ? self::FAILURE : self::SUCCESS;
+    }
+
+    private function checkTemporaryDirectory(): void
+    {
+        $dir = (string) config('manggdb-backup.temporary_directory');
+        $ok = (is_dir($dir) || @mkdir($dir, 0700, true)) && is_writable($dir);
+        $free = $ok ? @disk_free_space($dir) : false;
+        $label = 'Folder sementara '.$dir.($free !== false ? ' (sisa '.number_format($free / 1073741824, 1).' GB)' : '');
+
+        $this->result($label, $ok, 'tidak bisa ditulis');
+    }
+
+    private function checkConnection(string $connection, DumperFactory $dumpers): void
+    {
+        try {
+            $db = DatabaseConfig::fromConnection($connection);
+            DB::connection($connection)->getPdo();
+            $this->result("{$connection}: terhubung ke {$db->driver} {$db->database}", true);
+        } catch (Throwable $e) {
+            $this->result("{$connection}: koneksi", false, $e->getMessage());
+
+            return;
+        }
+
+        try {
+            $dumper = $dumpers->make($db);
+            $binary = $dumper instanceof FallbackMysqlDumper ? $dumper->binary() : ($dumper instanceof MysqlDumper ? $dumper : null);
+
+            $incompatible = false;
+            if ($binary) {
+                try {
+                    $binary->probe($db);
+                } catch (ClientIncompatibleException $e) {
+                    if (! $dumper instanceof FallbackMysqlDumper) {
+                        throw $e;
+                    }
+                    $incompatible = true;
+                    $this->warnLine("{$connection}: {$binary->programName()} tidak bisa login ke server, backup akan memakai dump PHP murni (lebih lambat untuk database besar)");
+                    $this->line('  <fg=yellow>'.ClientIncompatibleException::HINT.'</>');
+                }
+            }
+
+            if (! $incompatible) {
+                $this->result("{$connection}: dump dengan ".$dumper->description(), true);
+            }
+            if ($dumper instanceof PhpMysqlDumper && config('manggdb-backup.dumper') !== 'php') {
+                $this->warnLine("{$connection}: mysqldump tidak bisa dipakai, memakai dump PHP murni (lebih lambat untuk database besar)");
+            }
+        } catch (Throwable $e) {
+            $this->result("{$connection}: program dump", false, $e->getMessage());
+        }
+
+        // Restore tidak dibutuhkan untuk backup, jadi hanya peringatan.
+        try {
+            $restorer = $this->laravel->make(Restorer::class);
+            $client = $restorer->clientDescription($db);
+            $restorer->probe($db);
+            $this->components->twoColumnDetail("{$connection}: restore dengan {$client}", '<fg=green;options=bold>OK</>');
+        } catch (Throwable $e) {
+            $this->warnLine("{$connection}: restore dari server ini tidak bisa. Restore hanya bisa dari komputer lain atau phpMyAdmin");
+            $this->line('  <fg=yellow>'.($e instanceof ClientIncompatibleException ? ClientIncompatibleException::HINT : mb_substr($e->getMessage(), 0, 300)).'</>');
+        }
+    }
+
+    private function checkDisk(string $disk): void
+    {
+        try {
+            $storage = Storage::disk($disk);
+            $path = trim((string) config('manggdb-backup.path'), '/').'/.manggdb-backup-check';
+
+            if ($storage->put($path, 'ok') === false || $storage->get($path) !== 'ok') {
+                throw new \RuntimeException('tidak bisa menulis/membaca file uji');
+            }
+            $storage->delete($path);
+
+            $this->result("{$disk}: bisa ditulis ke ".trim((string) config('manggdb-backup.path'), '/'), true);
+        } catch (Throwable $e) {
+            $this->result($disk, false, $e->getMessage());
+        }
+    }
+
+    private function checkSchedule(): void
+    {
+        if (! config('manggdb-backup.schedule.enabled')) {
+            $this->warnLine('Backup otomatis dimatikan (MANGGDB_BACKUP_SCHEDULE=false)');
+
+            return;
+        }
+
+        $times = BackupScheduler::validTimes();
+        $configured = (array) config('manggdb-backup.schedule.times', []);
+        $this->result(
+            'Jam backup: '.($times ? implode(', ', $times) : '-').' ('.config('app.timezone').')',
+            $times !== [] && count($times) === count($configured),
+            'format jam harus HH:MM, mis. 02:00,13:00',
+        );
+
+        $lastTick = @file_get_contents(Paths::tickFile());
+        if ($lastTick === false) {
+            $this->warnLine('Scheduler belum pernah menjalankan manggdb-backup:tick. Pastikan cron `* * * * * php artisan schedule:run` terpasang');
+        } elseif (time() - (int) $lastTick > 180) {
+            $this->warnLine('Tick terakhir '.date('d-m-Y H:i', (int) $lastTick).'. Cron schedule:run sepertinya tidak berjalan');
+        } else {
+            $this->result('Cron schedule:run berjalan', true);
+        }
+
+        if (strlen((string) config('manggdb-backup.trigger.token')) >= 32) {
+            $this->components->twoColumnDetail('URL pemicu aktif', url(trim((string) config('manggdb-backup.trigger.path'), '/').'/...'));
+        }
+
+        $verify = (string) config('manggdb-backup.verify.connection');
+        $this->components->twoColumnDetail('Database uji restore (verify)', $verify !== '' ? $verify : '<fg=gray>tidak diatur</>');
+
+        $mail = (array) config('manggdb-backup.notifications.mail_to', []);
+        $this->components->twoColumnDetail('Email bila gagal', $mail ? implode(', ', $mail) : '<fg=gray>tidak diatur</>');
+    }
+
+    private function result(string $label, bool $ok, string $problem = ''): void
+    {
+        $this->components->twoColumnDetail(
+            $label,
+            $ok ? '<fg=green;options=bold>OK</>' : '<fg=red;options=bold>GAGAL</>',
+        );
+
+        if (! $ok) {
+            $this->failed = true;
+            if ($problem !== '') {
+                $this->line("  <fg=red>{$problem}</>");
+            }
+        }
+    }
+
+    private function warnLine(string $message): void
+    {
+        $this->components->twoColumnDetail($message, '<fg=yellow;options=bold>PERHATIAN</>');
+    }
+}
