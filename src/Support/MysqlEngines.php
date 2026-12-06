@@ -11,6 +11,46 @@ use Throwable;
  */
 final class MysqlEngines
 {
+    public const BINLOG_HINT = 'Server MySQL tujuan memakai binary log, jadi membuat trigger atau function butuh hak SUPER. '
+        .'Minta admin server menjalankan SET GLOBAL log_bin_trust_function_creators = 1 dan menuliskannya juga di konfigurasi MySQL '
+        .'(log_bin_trust_function_creators = 1) supaya tetap berlaku setelah restart, lalu ulangi restore.';
+
+    /**
+     * Server dengan binary log menolak CREATE TRIGGER/FUNCTION dari user tanpa SUPER (ERROR 1419)
+     * kecuali log_bin_trust_function_creators = 1. Backup tetap jalan, tapi restore oleh user ini gagal.
+     * Mengembalikan jumlah trigger + function yang akan ditolak, 0 bila tidak ada masalah.
+     */
+    public static function routinesBlockedByBinlog(DatabaseConfig $db): int
+    {
+        if ($db->isPostgres()) {
+            return 0;
+        }
+
+        try {
+            $connection = DB::connection($db->connection);
+            $vars = (array) $connection->selectOne('select @@log_bin as b, @@log_bin_trust_function_creators as t');
+            if ((int) $vars['b'] !== 1 || (int) $vars['t'] === 1) {
+                return 0;
+            }
+            $super = $connection->selectOne(
+                "select count(*) as n from information_schema.user_privileges where privilege_type = 'SUPER'
+                 and grantee = concat('''', substring_index(current_user(), '@', 1), '''@''', substring_index(current_user(), '@', -1), '''')"
+            );
+            if ((int) ((array) $super)['n'] > 0) {
+                return 0;
+            }
+            $count = $connection->selectOne(
+                "select (select count(*) from information_schema.triggers where trigger_schema = ?)
+                      + (select count(*) from information_schema.routines where routine_schema = ? and routine_type = 'FUNCTION') as n",
+                [$db->database, $db->database],
+            );
+
+            return (int) ((array) $count)['n'];
+        } catch (Throwable) {
+            return 0;
+        }
+    }
+
     /** @return list<string> mis. ["log_lama (MyISAM)"] */
     public static function nonTransactional(DatabaseConfig $db): array
     {

@@ -122,6 +122,10 @@ class CheckCommand extends PackageCommand
             if ($tables = MysqlEngines::nonTransactional($db)) {
                 $this->warnLine("{$connection}: ".MysqlEngines::note($tables).' Ubah ke InnoDB bila bisa (ALTER TABLE ... ENGINE=InnoDB)');
             }
+            if ($blocked = MysqlEngines::routinesBlockedByBinlog($db)) {
+                $this->warnLine("{$connection}: {$blocked} trigger/function akan ditolak saat restore oleh user ini (ERROR 1419)");
+                $this->line('  <fg=yellow>'.MysqlEngines::BINLOG_HINT.'</>');
+            }
             if (! $db->isPostgres() && ! $this->canReadEvents($connection)) {
                 $this->warnLine("{$connection}: user database tidak punya hak EVENT, jadi EVENT tidak ikut dibackup");
             }

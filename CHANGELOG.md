@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.2 - 2026-12-06
+
+Hasil uji di server Linux sungguhan (MySQL 8.4 dengan binary log, Laravel 13 baru dipasang).
+
+- `check` memperingatkan bila server MySQL memakai binary log dan user database tidak bisa membuat trigger/function, karena restore akan gagal dengan ERROR 1419. Pesan gagal restore/verify menjelaskan cara memperbaikinya (SL3).
+- `install --no-interaction` tanpa `--password`/`--pin` menyebut opsi yang dibutuhkan, bukan gagal dengan pesan password terlalu pendek (SL1).
+- Disk S3 tanpa adapter terpasang memberi perintah `composer require league/flysystem-aws-s3-v3`, bukan `Class ... not found` (SL2).
+
 ## v0.3.1 - 2026-12-06
 
 Perbaikan hasil audit menyeluruh dan uji dengan S3 serta Google Drive sungguhan.

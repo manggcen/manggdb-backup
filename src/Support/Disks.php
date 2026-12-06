@@ -15,10 +15,18 @@ final class Disks
     {
         $config = config("filesystems.disks.{$name}");
 
-        if (! is_array($config) || ($config['throw'] ?? false) === true) {
-            return Storage::disk($name);
-        }
+        try {
+            if (! is_array($config) || ($config['throw'] ?? false) === true) {
+                return Storage::disk($name);
+            }
 
-        return Storage::build(array_merge($config, ['throw' => true]));
+            return Storage::build(array_merge($config, ['throw' => true]));
+        } catch (\Error $e) {
+            if (($config['driver'] ?? null) === 's3' && str_contains($e->getMessage(), 'not found')) {
+                throw new \RuntimeException('Adapter S3 belum terpasang. Jalankan: composer require league/flysystem-aws-s3-v3 "^3.0"', 0, $e);
+            }
+
+            throw $e;
+        }
     }
 }

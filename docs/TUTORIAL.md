@@ -67,6 +67,8 @@ composer require manggcen/manggdb-backup
 php artisan manggdb-backup:install
 ```
 
+Di skrip deploy (tanpa tanya-jawab), isi password dan PIN lewat opsi: `php artisan manggdb-backup:install --no-interaction --password=... --pin=...`.
+
 `manggdb-backup:install` akan:
 
 1. Menjalankan migrate bila tabel package belum ada.
@@ -508,6 +510,19 @@ Program klien MySQL 9 ke atas dipakai ke server MariaDB (atau MySQL lama). Backu
 
 **Restore MySQL/MariaDB gagal: `max_allowed_packet` atau `Lost connection` / `server has gone away`**
 Ada baris (biasanya kolom BLOB berisi file) yang lebih besar dari batas paket server tujuan. Bawaan MariaDB 16 MB, MySQL 64 MB. Naikkan di server tujuan, mis. `max_allowed_packet = 256M` di bagian `[mysqld]`, restart, lalu ulangi restore. Backup tidak terpengaruh: package sudah memakai batas 1 GB saat dump.
+
+**Restore/verify MySQL gagal: `ERROR 1419 ... You do not have the SUPER privilege and binary logging is enabled`**
+Server MySQL memakai binary log (bawaan MySQL 8 ke atas di banyak VPS), sehingga membuat trigger atau function butuh hak SUPER. Backup tidak terpengaruh, tapi restore oleh user database biasa ditolak. `check` sudah memperingatkan ini sebelum kejadian. Perbaiki sekali di server tujuan sebagai root:
+
+```sql
+SET PERSIST log_bin_trust_function_creators = 1;   -- MySQL 8+
+SET GLOBAL log_bin_trust_function_creators = 1;    -- MariaDB, lalu tulis juga di my.cnf bagian [mysqld]
+```
+
+Di hosting yang tidak memberi akses root, minta penyedia hosting mengaturnya.
+
+**`Adapter S3 belum terpasang`**
+Jalankan `composer require league/flysystem-aws-s3-v3 "^3.0"` di aplikasi, lalu `manggdb-backup:check` lagi.
 
 **`File kunci ... tidak bisa dibuka (izin ditolak)`**
 Cron, web server, dan perintah artisan berjalan sebagai user berbeda, misalnya cron sebagai `root` dan web server sebagai `www-data`. Jalankan cron sebagai user web server (`crontab -u www-data -e`), atau beri izin tulis ke `storage/framework/manggdb-backup.lock` untuk keduanya. Panel juga memberi peringatan bila ada backup yang antri lebih dari 3 menit.

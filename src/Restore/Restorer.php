@@ -8,6 +8,7 @@ use Manggcen\ManggdbBackup\Exceptions\BackupException;
 use Manggcen\ManggdbBackup\Exceptions\ClientIncompatibleException;
 use Manggcen\ManggdbBackup\Support\DatabaseConfig;
 use Manggcen\ManggdbBackup\Support\DefinerFilter;
+use Manggcen\ManggdbBackup\Support\MysqlEngines;
 use Manggcen\ManggdbBackup\Support\MysqlOptionFile;
 use Manggcen\ManggdbBackup\Support\StreamingProcess;
 
@@ -105,6 +106,9 @@ class Restorer
             $message = "mysql gagal (kode {$exitCode}): ".self::clientError($stderr);
             if (preg_match('/max_allowed_packet|packet bigger|Lost connection|gone away/i', $stderr)) {
                 $message .= ' Ada baris yang lebih besar dari max_allowed_packet server tujuan. Naikkan max_allowed_packet di server itu (mis. 256M), lalu ulangi restore.';
+            }
+            if (preg_match('/ERROR 1419|log_bin_trust_function_creators/i', $stderr)) {
+                $message .= ' '.MysqlEngines::BINLOG_HINT;
             }
 
             throw ClientIncompatibleException::matches($stderr)

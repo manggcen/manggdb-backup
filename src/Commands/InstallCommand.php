@@ -50,6 +50,11 @@ class InstallCommand extends PackageCommand
 
         // Password bisa sudah dibuat lewat `manggdb-backup:panel password`; yang kurang dilengkapi.
         $keepPassword = $panel->installed() && $this->option('password') === null;
+        if (! $this->input->isInteractive() && ((! $keepPassword && $this->option('password') === null) || $this->option('pin') === null)) {
+            $this->components->error('Tanpa tanya-jawab (--no-interaction), isi password dan PIN lewat opsi: --password=... --pin=... (atau --no-panel).');
+
+            return self::FAILURE;
+        }
         $password = $keepPassword ? null : ($this->option('password') ?? $this->askNew('Buat password panel (minimal 10 karakter)', [Panel::class, 'validPassword'], 'Password minimal 10 karakter.'));
         $pin = $this->option('pin') ?? $this->askNew('Buat PIN unduh (6-8 angka)', [Panel::class, 'validPin'], 'PIN harus 6 sampai 8 angka.');
 
