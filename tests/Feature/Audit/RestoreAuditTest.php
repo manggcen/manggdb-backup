@@ -10,7 +10,7 @@ use PHPUnit\Framework\Attributes\Group;
 use Throwable;
 
 /**
- * Audit putaran 1, grup Restore & verify. Rencana: docs/rencana-uji-putaran-1.md.
+ * Audit grup Restore & verify.
  * Test bergrup `temuan` membuktikan bug yang masih terbuka (merah sampai diperbaiki).
  */
 class RestoreAuditTest extends TestCase

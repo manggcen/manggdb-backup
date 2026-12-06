@@ -3,3 +3,6 @@ composer.lock
 .phpunit.cache/
 .phpunit.result.cache
 /build/
+
+# Catatan audit internal (tidak dipublikasikan)
+/.audit/

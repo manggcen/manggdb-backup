@@ -2,7 +2,7 @@
 
 ## v0.3.1 - 2026-12-06
 
-Perbaikan hasil audit putaran 1 (`docs/audit-bug-putaran-1.md`).
+Perbaikan hasil audit menyeluruh dan uji dengan S3 serta Google Drive sungguhan.
 
 - Restore PostgreSQL `--wipe`: penghapusan isi lama sekarang di transaksi yang sama dengan restore, dan ikut menghapus function, procedure, domain, serta schema lain milik user. Restore yang gagal tidak lagi meninggalkan database kosong, dan verify bisa diulang (RS1, RS2, VF1).
 - Restore dan verify membaca seluruh file (gzip utuh, checksum sama dengan catatan backup) sebelum database disentuh (RS5).
@@ -16,8 +16,6 @@ Perbaikan hasil audit putaran 1 (`docs/audit-bug-putaran-1.md`).
 - Pengaturan: tujuan S3 yang kolomnya dikosongkan ditolak; mengosongkan semua kolom S3/Drive menghapus kredensialnya (PN1, PN2).
 - `install` melengkapi PIN dan menyalakan panel bila password sudah dibuat lewat `panel password` (PI1).
 - Dump yang gagal di tengah tidak meninggalkan file gzip terbuka.
-
-Perbaikan audit putaran 2 dan 3 (`docs/audit-bug-putaran-2.md`, `docs/audit-bug-putaran-3.md`).
 
 - EVENT MySQL/MariaDB ikut dibackup dan direstore. Tanpa hak EVENT, backup tetap jalan dan riwayat memberi catatan (BK3).
 - Dump PHP menyimpan SEQUENCE MariaDB (BK4).

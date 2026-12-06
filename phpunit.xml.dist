@@ -12,7 +12,7 @@
             <directory>tests/Feature</directory>
         </testsuite>
     </testsuites>
-    <!-- Test pembukti bug yang belum diperbaiki (docs/audit-bug-putaran-1.md). Jalankan dengan opsi group temuan -->
+    <!-- temuan: test pembukti bug yang belum diperbaiki. audit-besar: data besar, lambat (jalankan dengan -d memory_limit=512M) -->
     <groups>
         <exclude>
             <group>temuan</group>

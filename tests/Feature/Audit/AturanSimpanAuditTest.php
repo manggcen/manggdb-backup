@@ -8,7 +8,7 @@ use Manggcen\ManggdbBackup\Retention\BackupCleaner;
 use Manggcen\ManggdbBackup\Tests\TestCase;
 use PHPUnit\Framework\Attributes\Group;
 
-/** Audit putaran 1, grup Aturan simpan. Angka harapan dihitung terpisah (lihat rencana uji). */
+/** Audit putaran 1, grup Aturan simpan. Angka harapan dihitung manual, bukan disalin dari hasil aplikasi. */
 class AturanSimpanAuditTest extends TestCase
 {
     protected function tearDown(): void
