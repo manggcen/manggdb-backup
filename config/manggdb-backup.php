@@ -88,6 +88,7 @@ return [
 
     // Koneksi database kosong khusus untuk `manggdb-backup:verify` (uji restore). Isinya
     // DIHAPUS setiap kali verify berjalan, jadi jangan pernah isi dengan database asli.
+    // Aplikasi dengan MySQL dan PostgreSQL sekaligus: isi keduanya, pisah koma.
     'verify' => [
         'connection' => env('MANGGDB_BACKUP_VERIFY_CONNECTION'),
     ],

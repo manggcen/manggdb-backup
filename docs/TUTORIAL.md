@@ -451,6 +451,8 @@ Backup yang belum pernah dicoba di-restore belum bisa dianggap aman. `verify` me
    php artisan manggdb-backup:verify
    ```
 
+Aplikasi yang membackup MySQL dan PostgreSQL sekaligus: buat satu database uji untuk masing-masing dan isi keduanya, pisah koma (`MANGGDB_BACKUP_VERIFY_CONNECTION=mysql_verify,pgsql_verify`). Setiap backup diuji ke koneksi uji yang jenis databasenya sama.
+
 Hasilnya tercatat di riwayat panel ("Lulus uji restore" / "Gagal uji restore"). Verify menolak berjalan bila koneksi uji memakai nama database yang sama dengan database asli.
 
 **Isi database uji dihapus setiap kali verify berjalan. Jangan pernah isi dengan database asli.**

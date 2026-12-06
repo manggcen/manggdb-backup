@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.3 - 2026-12-06
+
+- Aplikasi yang membackup MySQL dan PostgreSQL sekaligus bisa menguji keduanya: `MANGGDB_BACKUP_VERIFY_CONNECTION` boleh berisi beberapa koneksi uji dipisah koma, dan setiap backup diuji ke koneksi yang jenisnya sama. Sebelumnya `verify` selalu gagal untuk salah satunya (SL4).
+
 ## v0.3.2 - 2026-12-06
 
 Hasil uji di server Linux sungguhan (MySQL 8.4 dengan binary log, Laravel 13 baru dipasang).

@@ -26,8 +26,10 @@ class VerifyCommand extends PackageCommand
 
     public function handle(RemoteBackup $remote, Restorer $restorer, DatabaseWiper $wiper): int
     {
-        $verifyName = (string) config('manggdb-backup.verify.connection');
-        if ($verifyName === '') {
+        // Boleh beberapa, dipisah koma (mis. mysql_verify,pgsql_verify): tiap backup diuji ke koneksi
+        // pertama yang jenis databasenya sama.
+        $verifyNames = array_values(array_filter(array_map('trim', explode(',', (string) config('manggdb-backup.verify.connection')))));
+        if ($verifyNames === []) {
             $this->components->error('Isi MANGGDB_BACKUP_VERIFY_CONNECTION dengan koneksi database kosong khusus untuk uji restore.');
 
             return self::FAILURE;
@@ -43,11 +45,12 @@ class VerifyCommand extends PackageCommand
         $failed = false;
 
         try {
-            $verify = DatabaseConfig::fromConnection($verifyName);
+            $verifies = array_map(fn ($name) => DatabaseConfig::fromConnection($name), $verifyNames);
             $disk = $this->option('disk') ?: ((array) config('manggdb-backup.disks', []))[0] ?? 'local';
             $connections = $this->option('connection') ? [$this->option('connection')] : (array) config('manggdb-backup.connections', []);
 
             foreach ($connections as $connection) {
+                $verify = $this->matchingVerify($connection, $verifies);
                 $failed = ! $this->verifyConnection($connection, $verify, $disk, $remote, $restorer, $wiper) || $failed;
             }
         } catch (Throwable $e) {
@@ -136,6 +139,25 @@ class VerifyCommand extends PackageCommand
                 }
             }
         }
+    }
+
+    /** @param  list<DatabaseConfig>  $verifies */
+    private function matchingVerify(string $connection, array $verifies): DatabaseConfig
+    {
+        try {
+            $postgres = DatabaseConfig::fromConnection($connection)->isPostgres();
+        } catch (Throwable) {
+            return $verifies[0];
+        }
+
+        foreach ($verifies as $verify) {
+            if ($verify->isPostgres() === $postgres) {
+                return $verify;
+            }
+        }
+
+        // Tidak ada yang cocok: verifyConnection menolak dengan pesan "beda jenis".
+        return $verifies[0];
     }
 
     private function guardNotSameDatabase(DatabaseConfig $source, DatabaseConfig $verify): void

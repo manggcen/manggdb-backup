@@ -109,4 +109,40 @@ class ServerLinuxAuditTest extends TestCase
             (new DatabaseWiper())->wipe(DatabaseConfig::fromConnection('mysql_verify'));
         }
     }
+
+    /** SL4: aplikasi dengan MySQL dan PostgreSQL sekaligus: verify menguji keduanya ke koneksi uji yang jenisnya sama. */
+    #[Group('audit')]
+    public function test_sl4_verify_mysql_dan_postgres_dalam_satu_aplikasi(): void
+    {
+        foreach (['mysql_test', 'mysql_verify', 'pg_test', 'pg_verify'] as $connection) {
+            $this->requireConnection($connection);
+        }
+        DB::connection('mysql_test')->statement('CREATE TABLE IF NOT EXISTS sl4_jual (id INT PRIMARY KEY)');
+        DB::connection('mysql_test')->table('sl4_jual')->insertOrIgnore([['id' => 1], ['id' => 2]]);
+        DB::connection('pg_test')->statement('create table if not exists sl4_faktur (id int primary key)');
+        DB::connection('pg_test')->table('sl4_faktur')->insertOrIgnore([['id' => 1]]);
+        config([
+            'manggdb-backup.connections' => ['mysql_test', 'pg_test'],
+            'manggdb-backup.verify.connection' => 'pg_verify, mysql_verify',
+            'manggdb-backup.schema_only_tables' => [],
+        ]);
+
+        try {
+            $manager = $this->app->make(BackupManager::class);
+            $this->assertTrue($manager->backup('mysql_test')->isSuccessful());
+            $this->assertTrue($manager->backup('pg_test')->isSuccessful());
+
+            $exit = Artisan::call('manggdb-backup:verify');
+            $output = Artisan::output();
+
+            $this->assertSame(0, $exit, $output);
+            $this->assertSame(2, substr_count($output, 'LULUS'), $output);
+            $this->assertStringNotContainsString('beda jenis', $output);
+        } finally {
+            DB::connection('mysql_test')->statement('DROP TABLE IF EXISTS sl4_jual');
+            DB::connection('pg_test')->statement('drop table if exists sl4_faktur');
+            (new DatabaseWiper())->wipe(DatabaseConfig::fromConnection('mysql_verify'));
+            (new DatabaseWiper())->wipe(DatabaseConfig::fromConnection('pg_verify'));
+        }
+    }
 }
