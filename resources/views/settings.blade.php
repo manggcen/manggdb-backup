@@ -133,7 +133,7 @@
 
     <fieldset id="s3">
         <legend>S3, MinIO, Cloudflare R2, Wasabi</legend>
-        <p class="muted small">Membuat disk <span class="mono">manggdb-s3</span>. Butuh paket league/flysystem-aws-s3-v3 di aplikasi.</p>
+        <p class="muted small">Membuat disk <span class="mono">manggdb-s3</span>. Butuh paket league/flysystem-aws-s3-v3 di aplikasi. Kosongkan semua kolom untuk menghapus pengaturan S3.</p>
         <div class="grid-2">
             <div><label for="s3k">Access key</label><input type="text" id="s3k" name="s3[key]" value="{{ $old('s3.key', $v['s3']['key'] ?? '') }}" autocomplete="off"></div>
             <div><label for="s3s">Secret key</label><input type="password" id="s3s" name="s3[secret]" autocomplete="new-password" placeholder="{{ $v['s3']['has_secret'] ? 'Tersimpan, kosongkan bila tidak diganti' : '' }}"></div>

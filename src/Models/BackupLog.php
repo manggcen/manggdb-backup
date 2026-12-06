@@ -32,6 +32,11 @@ class BackupLog extends Model
     public const STATUS_RUNNING = 'running';
     public const STATUS_SUCCESS = 'success';
     public const STATUS_FAILED = 'failed';
+    /** Tersimpan di sebagian tujuan; tujuan yang gagal dicoba lagi dengan file yang sama. */
+    public const STATUS_PARTIAL = 'partial';
+
+    /** Status yang punya file backup utuh di minimal satu tujuan. */
+    public const STORED_STATUSES = [self::STATUS_SUCCESS, self::STATUS_PARTIAL];
 
     public const TRIGGER_SCHEDULED = 'scheduled';
     public const TRIGGER_COMMAND = 'command';
@@ -55,5 +60,26 @@ class BackupLog extends Model
     public function isSuccessful(): bool
     {
         return $this->status === self::STATUS_SUCCESS;
+    }
+
+    public function isPartial(): bool
+    {
+        return $this->status === self::STATUS_PARTIAL;
+    }
+
+    /** Ada file backup utuh yang bisa diunduh / di-restore (berhasil atau tersimpan sebagian). */
+    public function hasFile(): bool
+    {
+        return in_array($this->status, self::STORED_STATUSES, true) && ! empty($this->disks);
+    }
+
+    /**
+     * Tujuan simpan di config yang belum punya file ini.
+     *
+     * @return list<string>
+     */
+    public function missingDisks(): array
+    {
+        return array_values(array_diff((array) config('manggdb-backup.disks', []), array_keys($this->disks ?? [])));
     }
 }

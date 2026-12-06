@@ -47,7 +47,7 @@ class DownloadController
         $disk = (string) $request->input('disk');
         $path = $log?->disks[$disk] ?? null;
 
-        if (! $log || ! $log->isSuccessful() || ! $path) {
+        if (! $log || ! $log->hasFile() || ! $path) {
             return back()->with('error', 'Backup tidak ditemukan.');
         }
 

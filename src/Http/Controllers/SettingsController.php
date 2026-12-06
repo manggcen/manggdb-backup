@@ -4,9 +4,9 @@ namespace Manggcen\ManggdbBackup\Http\Controllers;
 
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\View\View;
+use Manggcen\ManggdbBackup\Support\Disks;
 use Manggcen\ManggdbBackup\Support\Settings;
 use Throwable;
 
@@ -121,8 +121,10 @@ class SettingsController
             $this->settings->set('password', $input['password']);
         }
 
-        $this->saveCredentials('s3', $input['s3'], ['key', 'region', 'bucket', 'endpoint'], ['secret'], ['use_path_style_endpoint' => $request->boolean('s3.use_path_style_endpoint')]);
-        $this->saveCredentials('gdrive', $input['gdrive'], ['client_id', 'folder_id'], ['client_secret', 'refresh_token']);
+        foreach (['s3', 'gdrive'] as $key) {
+            $value = $this->credentialsAfterSave($key, $input[$key], $request->boolean('s3.use_path_style_endpoint'));
+            $value === null ? $this->settings->forget($key) : $this->settings->set($key, $value);
+        }
 
         $this->settings->apply();
 
@@ -136,10 +138,12 @@ class SettingsController
 
         foreach ((array) config('manggdb-backup.disks', []) as $disk) {
             try {
-                $storage = Storage::disk($disk);
+                // Strict: alasan gagal (kredensial salah, token dicabut) ikut ditampilkan.
+                $storage = Disks::strict($disk);
                 $path = $base.'/.manggdb-backup-check';
-                if ($storage->put($path, 'ok') === false || $storage->get($path) !== 'ok') {
-                    throw new \RuntimeException('tidak bisa menulis/membaca file uji');
+                $storage->put($path, 'ok');
+                if ($storage->get($path) !== 'ok') {
+                    throw new \RuntimeException('isi file uji tidak sama setelah dibaca lagi');
                 }
                 $storage->delete($path);
                 $results[] = ['disk' => $disk, 'ok' => true, 'message' => "bisa ditulis ke {$base}"];
@@ -152,33 +156,33 @@ class SettingsController
     }
 
     /**
-     * Kolom rahasia yang dikosongkan berarti "tetap pakai yang lama".
+     * Kredensial S3/Drive yang akan tersimpan dari isian form, atau null bila dihapus.
+     * Kolom rahasia yang dikosongkan berarti "tetap pakai yang lama", kecuali semua kolom
+     * dikosongkan: itu berarti pengaturan S3/Drive dihapus, termasuk rahasianya.
      *
      * @param  array<string, mixed>  $input
-     * @param  list<string>  $plain
-     * @param  list<string>  $secret
-     * @param  array<string, mixed>  $extra
+     * @return array<string, mixed>|null
      */
-    private function saveCredentials(string $key, array $input, array $plain, array $secret, array $extra = []): void
+    private function credentialsAfterSave(string $key, array $input, bool $pathStyle = false): ?array
     {
+        [$plain, $secret, $value] = $key === 's3'
+            ? [['key', 'region', 'bucket', 'endpoint'], ['secret'], ['use_path_style_endpoint' => $pathStyle]]
+            : [['client_id', 'folder_id'], ['client_secret', 'refresh_token'], []];
+
         $current = (array) $this->settings->get($key, []);
-        $value = $extra;
+        $typed = false;
 
         foreach ($plain as $field) {
             $value[$field] = trim((string) ($input[$field] ?? '')) ?: null;
+            $typed = $typed || $value[$field] !== null;
         }
         foreach ($secret as $field) {
             $new = trim((string) ($input[$field] ?? ''));
+            $typed = $typed || $new !== '';
             $value[$field] = $new !== '' ? $new : ($current[$field] ?? null);
         }
 
-        if (array_filter($value, fn ($v) => $v !== null && $v !== false) === []) {
-            $this->settings->forget($key);
-
-            return;
-        }
-
-        $this->settings->set($key, $value);
+        return $typed ? $value : null;
     }
 
     /**
@@ -203,11 +207,15 @@ class SettingsController
         }
 
         if ($pending !== null) {
-            $s3 = (array) ($pending['s3'] ?? []);
+            // Disk S3/Drive dari panel dinilai dari isian yang akan disimpan, bukan dari config
+            // request ini (yang masih memuat pengaturan lama).
+            unset($disks[Settings::S3_DISK], $disks[Settings::GDRIVE_DISK]);
+
+            $s3 = $this->credentialsAfterSave('s3', (array) ($pending['s3'] ?? []));
             if (! empty($s3['bucket'])) {
                 $disks[Settings::S3_DISK] = 'S3, bucket '.$s3['bucket'];
             }
-            $gdrive = array_merge((array) $this->settings->get('gdrive', []), array_filter((array) ($pending['gdrive'] ?? [])));
+            $gdrive = $this->credentialsAfterSave('gdrive', (array) ($pending['gdrive'] ?? []));
             if (! empty($gdrive['refresh_token'])) {
                 $disks[Settings::GDRIVE_DISK] = 'Google Drive';
             }

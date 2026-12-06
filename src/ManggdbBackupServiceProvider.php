@@ -26,6 +26,10 @@ class ManggdbBackupServiceProvider extends ServiceProvider
     {
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         $this->loadViewsFrom(__DIR__.'/../resources/views', 'manggdb-backup');
+        // Path kosong (salah isi .env) akan menaruh panel di "/" dan bentrok dengan aplikasi.
+        if (trim((string) config('manggdb-backup.panel.path'), '/') === '') {
+            config(['manggdb-backup.panel.path' => 'manggdb-backup', 'manggdb-backup.panel.path_fallback' => true]);
+        }
         $this->loadRoutesFrom(__DIR__.'/../routes/web.php');
 
         Storage::extend('manggdb-google', function ($app, array $config) {

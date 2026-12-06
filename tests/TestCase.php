@@ -86,6 +86,8 @@ abstract class TestCase extends Orchestra
     }
 
     /** Isi .sql dari file backup di disk uji (membuka zip bila berpassword). */
+    private const MAX_DUMP_BYTES = 32 << 20;
+
     protected function readBackup(string $relativePath, ?string $password = null): string
     {
         $path = $this->backupRoot.'/disk/'.$relativePath;
@@ -101,6 +103,11 @@ abstract class TestCase extends Orchestra
             $gz = file_get_contents($path);
         }
 
-        return (string) gzdecode($gz);
+        // Test membaca dump utuh untuk dicek isinya. Sisa data besar di database uji (dari uji
+        // yang terhenti) akan menghabiskan memori, jadi beri pesan yang jelas.
+        $sql = @gzdecode($gz, self::MAX_DUMP_BYTES);
+        $this->assertNotFalse($sql, 'Dump lebih dari '.(self::MAX_DUMP_BYTES >> 20).' MB atau rusak. Database uji kemungkinan berisi sisa data besar: kosongkan dulu (DROP tabel yang bukan milik test).');
+
+        return $sql;
     }
 }

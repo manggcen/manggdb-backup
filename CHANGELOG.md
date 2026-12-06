@@ -1,5 +1,38 @@
 # Changelog
 
+## v0.3.1 - 2026-12-06
+
+Perbaikan hasil audit putaran 1 (`docs/audit-bug-putaran-1.md`).
+
+- Restore PostgreSQL `--wipe`: penghapusan isi lama sekarang di transaksi yang sama dengan restore, dan ikut menghapus function, procedure, domain, serta schema lain milik user. Restore yang gagal tidak lagi meninggalkan database kosong, dan verify bisa diulang (RS1, RS2, VF1).
+- Restore dan verify membaca seluruh file (gzip utuh, checksum sama dengan catatan backup) sebelum database disentuh (RS5).
+- `DEFINER=user@host` dibuang dari hasil `mysqldump` dan saat restore, jadi restore oleh user database biasa tidak gagal dengan error 1227 (RS4).
+- Mengembalikan riwayat backup dan pengaturan panel setelah restore tahan terhadap kolom yang berbeda antar versi (RS3).
+- Koneksi yang memakai `url` / `DB_URL` dibackup dari server yang benar (BK1).
+- Status baru **sebagian**: bila satu tujuan simpan gagal, file yang sama disusulkan setelah jeda coba ulang, tanpa dump baru. Aturan simpan tetap berjalan, dan file bisa diunduh dari tujuan yang berhasil. Migrasi mengubah riwayat lama yang tersimpan sebagian (JD3, PN3).
+- File setengah jadi di tujuan yang gagal dihapus (BK2). Pesan gagal S3/Google Drive dan tombol Uji tujuan simpan menyebut alasannya (TS1).
+- File kunci yang tidak bisa dibuka dilaporkan sebagai masalah izin, bukan "sedang berjalan". Panel memperingatkan backup yang antri lebih dari 3 menit (JD2).
+- "Backup otomatis berikutnya" memperhitungkan coba ulang setelah gagal (JD1).
+- Pengaturan: tujuan S3 yang kolomnya dikosongkan ditolak; mengosongkan semua kolom S3/Drive menghapus kredensialnya (PN1, PN2).
+- `install` melengkapi PIN dan menyalakan panel bila password sudah dibuat lewat `panel password` (PI1).
+- Dump yang gagal di tengah tidak meninggalkan file gzip terbuka.
+
+Perbaikan audit putaran 2 dan 3 (`docs/audit-bug-putaran-2.md`, `docs/audit-bug-putaran-3.md`).
+
+- EVENT MySQL/MariaDB ikut dibackup dan direstore. Tanpa hak EVENT, backup tetap jalan dan riwayat memberi catatan (BK3).
+- Dump PHP menyimpan SEQUENCE MariaDB (BK4).
+- `MANGGDB_BACKUP_PANEL_PATH` kosong tidak lagi membuat panel hilang (PN4).
+- Baris berisi BLOB besar: `mariadb-dump` tidak lagi putus di baris di atas 16 MB, dump PHP membaca BLOB/TEXT besar per 4 MB sehingga memori tidak bergantung pada ukuran data (BLOB 100 MB bisa di `memory_limit` 128M), dan restore tidak menampung baris data di memori (BK5, BK7, BK8).
+- Restore tidak lagi mengubah isi data yang kebetulan berisi teks `DEFINER=...` (BK6).
+- Restore dan verify data yang sangat mudah dimampatkan tidak lagi kehabisan memori (RS7).
+- Pesan restore gagal tidak lagi berisi data mentah, dan memberi petunjuk bila `max_allowed_packet` server tujuan terlalu kecil (RS6).
+- `check` memeriksa file kunci dan menyebut alasan tujuan simpan yang gagal (PI2, TS2).
+- File backup di disk lokal hanya bisa dibaca pemiliknya (0600), aman di hosting bersama (SC1).
+- Riwayat dan `check` memberi tahu bila ada tabel bukan InnoDB (MyISAM dsb.) yang tidak ikut snapshot (BK9).
+- Upload multipart S3 yang gagal dibatalkan, jadi potongan file yang tidak terlihat tidak menumpuk dan tidak ditagih (TS3). Pesan gagal upload diringkas jadi satu baris (TS4).
+- Pesan Google Drive menjelaskan akses dicabut/kedaluwarsa (`invalid_grant`) dan Client ID/secret salah. Tutorial Google Drive mengikuti tampilan Google Cloud terbaru (status Testing, Test users, Add secret).
+- Setelah upgrade, backup lama yang tujuan gagalnya sudah dicabut dari pengaturan tidak lagi disebut "disusulkan" (JD4).
+
 ## v0.3.0 - 2026-12-05
 
 Rilis pertama di Packagist. Berisi semua isi v0.1 dan v0.2 di bawah, yang tidak dirilis terpisah.

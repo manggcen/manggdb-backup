@@ -2,9 +2,9 @@
 
 namespace Manggcen\ManggdbBackup\Restore;
 
-use Illuminate\Support\Facades\Storage;
 use Manggcen\ManggdbBackup\Exceptions\BackupException;
 use Manggcen\ManggdbBackup\Retention\BackupCleaner;
+use Manggcen\ManggdbBackup\Support\Disks;
 
 /** Mencari file backup di disk dan mengunduhnya ke folder sementara. */
 class RemoteBackup
@@ -46,7 +46,7 @@ class RemoteBackup
         }
 
         $local = $dir.'/restore-'.bin2hex(random_bytes(6)).'-'.basename($path);
-        $source = Storage::disk($disk)->readStream($path);
+        $source = Disks::strict($disk)->readStream($path);
         if (! is_resource($source)) {
             throw new BackupException("Tidak bisa membaca {$path} dari disk {$disk}.");
         }

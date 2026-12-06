@@ -5,8 +5,8 @@
 
 @php
     $fmtSize = fn ($bytes) => \Manggcen\ManggdbBackup\Http\Controllers\DashboardController::size($bytes);
-    $statusLabel = ['success' => 'Berhasil', 'failed' => 'Gagal', 'running' => 'Berjalan', 'queued' => 'Antri'];
-    $dayLabel = ['success' => 'berhasil', 'failed' => 'gagal', 'none' => 'tidak ada backup'];
+    $statusLabel = ['success' => 'Berhasil', 'partial' => 'Sebagian', 'failed' => 'Gagal', 'running' => 'Berjalan', 'queued' => 'Antri'];
+    $dayLabel = ['success' => 'berhasil', 'partial' => 'tersimpan sebagian', 'failed' => 'gagal', 'none' => 'tidak ada backup'];
     $triggerLabel = ['scheduled' => 'Terjadwal', 'manual' => 'Panel', 'command' => 'Perintah'];
 @endphp
 
@@ -55,6 +55,7 @@
 
     <div class="status-foot">
         <span class="legend"><i class="day day-success"></i>berhasil</span>
+        <span class="legend"><i class="day day-partial"></i>sebagian</span>
         <span class="legend"><i class="day day-failed"></i>gagal</span>
         <span class="legend"><i class="day day-none"></i>tidak ada backup</span>
         <span class="legend"><i class="day day-none day-today"></i>hari ini</span>
@@ -102,7 +103,7 @@
                     <td data-label="Ukuran" class="inline">{{ $fmtSize($log->file_size) }}</td>
                     <td data-label="Keterangan" @class(['is-empty' => trim((string) $log->message) === ''])><span class="message" title="{{ $log->message }}">{{ \Illuminate\Support\Str::limit((string) $log->message, 160) }}</span></td>
                     <td>
-                        @if ($log->status === 'success' && $log->disks)
+                        @if ($log->hasFile())
                             <button type="button" class="btn btn-small" data-download="{{ $log->id }}" data-disks="{{ implode(',', array_keys($log->disks)) }}" data-file="{{ $log->file_name }}">Unduh</button>
                         @endif
                     </td>

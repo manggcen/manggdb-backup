@@ -28,7 +28,8 @@ class TriggerController
             $logs = $scheduler->tick();
 
             return response()->json([
-                'status' => $logs === null ? 'busy' : 'done',
+                'status' => $logs === null ? ($scheduler->lockError ? 'error' : 'busy') : 'done',
+                'message' => $scheduler->lockError,
                 'backups' => array_map(fn ($log) => [
                     'connection' => $log->connection,
                     'status' => $log->status,

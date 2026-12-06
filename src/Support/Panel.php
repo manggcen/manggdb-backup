@@ -16,6 +16,11 @@ class Panel
         return (bool) $this->settings->get('panel_password');
     }
 
+    public function hasPin(): bool
+    {
+        return (string) $this->settings->get('download_pin') !== '';
+    }
+
     /** Panel bisa dibuka: diizinkan config, dinyalakan, dan password sudah dibuat. */
     public function enabled(): bool
     {

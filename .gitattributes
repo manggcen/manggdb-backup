@@ -3,3 +3,6 @@
 /phpunit.xml.dist export-ignore
 /.gitattributes export-ignore
 /.gitignore export-ignore
+/docs/audit-bug-*.md export-ignore
+/docs/rencana-uji-*.md export-ignore
+/docs/TEMPLATE_TESTING.md export-ignore

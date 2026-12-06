@@ -194,7 +194,13 @@ class DriveClient
         ]);
 
         if (! $response->successful() || ! $response->json('access_token')) {
-            $error = $response->json('error_description') ?? $response->json('error') ?? $response->body();
+            $code = (string) $response->json('error');
+            $error = match ($code) {
+                // Google hanya menulis "Bad Request" untuk token yang dicabut/kedaluwarsa.
+                'invalid_grant' => 'akses dicabut atau kedaluwarsa (invalid_grant). Aplikasi OAuth yang masih berstatus Testing kedaluwarsa setelah 7 hari',
+                'invalid_client', 'unauthorized_client' => 'Client ID atau Client secret salah ('.$code.')',
+                default => $response->json('error_description') ?? ($code ?: mb_substr($response->body(), 0, 200)),
+            };
             throw new BackupException('Login Google Drive gagal: '.$error.'. Jalankan ulang manggdb-backup:gdrive-auth.');
         }
 

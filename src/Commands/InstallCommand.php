@@ -40,7 +40,7 @@ class InstallCommand extends PackageCommand
             return self::SUCCESS;
         }
 
-        if ($panel->installed()) {
+        if ($panel->installed() && $panel->hasPin()) {
             $this->components->warn('Panel sudah diinstal. Password dan PIN tidak diubah.');
             $this->line('  Ganti password: php artisan manggdb-backup:panel password');
             $this->line('  Ganti PIN:      php artisan manggdb-backup:panel pin');
@@ -48,16 +48,20 @@ class InstallCommand extends PackageCommand
             return self::SUCCESS;
         }
 
-        $password = $this->option('password') ?? $this->askNew('Buat password panel (minimal 10 karakter)', [Panel::class, 'validPassword'], 'Password minimal 10 karakter.');
+        // Password bisa sudah dibuat lewat `manggdb-backup:panel password`; yang kurang dilengkapi.
+        $keepPassword = $panel->installed() && $this->option('password') === null;
+        $password = $keepPassword ? null : ($this->option('password') ?? $this->askNew('Buat password panel (minimal 10 karakter)', [Panel::class, 'validPassword'], 'Password minimal 10 karakter.'));
         $pin = $this->option('pin') ?? $this->askNew('Buat PIN unduh (6-8 angka)', [Panel::class, 'validPin'], 'PIN harus 6 sampai 8 angka.');
 
-        if (! Panel::validPassword((string) $password) || ! Panel::validPin((string) $pin)) {
+        if ((! $keepPassword && ! Panel::validPassword((string) $password)) || ! Panel::validPin((string) $pin)) {
             $this->components->error('Password panel minimal 10 karakter dan PIN harus 6-8 angka.');
 
             return self::FAILURE;
         }
 
-        $panel->setPassword((string) $password);
+        if (! $keepPassword) {
+            $panel->setPassword((string) $password);
+        }
         $panel->setPin((string) $pin);
         $panel->setEnabled(true);
 

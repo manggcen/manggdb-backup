@@ -16,6 +16,11 @@ class PostgresDumper implements Dumper
     ) {
     }
 
+    public function notes(): array
+    {
+        return [];
+    }
+
     public function description(): string
     {
         return "{$this->version} ({$this->binary})";

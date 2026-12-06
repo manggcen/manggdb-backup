@@ -24,8 +24,8 @@ class DashboardController
         $summary = [];
         foreach ($connections as $connection) {
             $summary[$connection] = [
-                'last' => BackupLog::where('connection', $connection)->whereIn('status', [BackupLog::STATUS_SUCCESS, BackupLog::STATUS_FAILED])->latest('id')->first(),
-                'lastSuccess' => BackupLog::where('connection', $connection)->where('status', BackupLog::STATUS_SUCCESS)->latest('id')->first(),
+                'last' => BackupLog::where('connection', $connection)->whereIn('status', [BackupLog::STATUS_SUCCESS, BackupLog::STATUS_PARTIAL, BackupLog::STATUS_FAILED])->latest('id')->first(),
+                'lastSuccess' => BackupLog::where('connection', $connection)->whereIn('status', BackupLog::STORED_STATUSES)->latest('id')->first(),
                 'next' => $this->scheduler->nextRun($connection),
             ];
         }
@@ -90,7 +90,7 @@ class DashboardController
     {
         $start = now()->startOfDay()->subDays($count - 1);
         $rows = BackupLog::whereIn('connection', $connections)
-            ->whereIn('status', [BackupLog::STATUS_SUCCESS, BackupLog::STATUS_FAILED])
+            ->whereIn('status', [BackupLog::STATUS_SUCCESS, BackupLog::STATUS_PARTIAL, BackupLog::STATUS_FAILED])
             ->where('created_at', '>=', $start)
             ->get(['connection', 'status', 'created_at']);
 
@@ -98,8 +98,10 @@ class DashboardController
         foreach ($connections as $connection) {
             $byDate = [];
             foreach ($rows->where('connection', $connection) as $row) {
+                // Satu hari = hasil terbaik hari itu: berhasil, lalu sebagian, lalu gagal.
                 $key = $row->created_at->format('Y-m-d');
-                if (($byDate[$key] ?? null) !== 'success') {
+                $rank = ['failed' => 1, 'partial' => 2, 'success' => 3];
+                if (($rank[$row->status] ?? 0) > ($rank[$byDate[$key] ?? ''] ?? 0)) {
                     $byDate[$key] = $row->status;
                 }
             }
@@ -134,6 +136,14 @@ class DashboardController
             $reason = mb_strimwidth((string) $failed->first()['last']->message, 0, 240, '...');
 
             return ['tone' => 'bad', 'title' => 'Backup terakhir gagal', 'detail' => "Database {$names}, {$when}: {$reason}"];
+        }
+
+        $partial = collect($summary)->filter(fn ($item) => $item['last']?->status === BackupLog::STATUS_PARTIAL);
+        if ($partial->isNotEmpty()) {
+            $names = $partial->keys()->implode(', ');
+            $reason = mb_strimwidth((string) $partial->first()['last']->message, 0, 240, '...');
+
+            return ['tone' => 'warn', 'title' => 'Backup terakhir tersimpan sebagian', 'detail' => "Database {$names}: {$reason} Tujuan yang gagal dicoba lagi otomatis dengan file yang sama."];
         }
 
         $latest = collect($summary)->pluck('lastSuccess')->filter()->sortByDesc('id')->first();
@@ -194,6 +204,10 @@ class DashboardController
 
         if (in_array('public', (array) config('manggdb-backup.disks', []), true)) {
             $warnings[] = 'Disk "public" bisa diakses lewat internet. Jangan simpan backup di sana.';
+        }
+
+        if (BackupLog::where('status', BackupLog::STATUS_QUEUED)->where('created_at', '<', now()->subMinutes(3))->exists()) {
+            $warnings[] = 'Ada backup yang antri lebih dari 3 menit. Cron mungkin tidak berjalan, atau file kunci tidak bisa dibuka. Jalankan php artisan manggdb-backup:tick di server untuk melihat sebabnya.';
         }
 
         if ($this->settings->unreadable() !== []) {

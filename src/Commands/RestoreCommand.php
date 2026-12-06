@@ -2,6 +2,7 @@
 
 namespace Manggcen\ManggdbBackup\Commands;
 
+use Manggcen\ManggdbBackup\Models\BackupLog;
 use Manggcen\ManggdbBackup\Restore\BackupFile;
 use Manggcen\ManggdbBackup\Restore\DatabaseWiper;
 use Manggcen\ManggdbBackup\Restore\PackageTables;
@@ -38,7 +39,7 @@ class RestoreCommand extends PackageCommand
 
         $lock = new Lock();
         if (! $lock->acquire()) {
-            $this->components->error('Backup sedang berjalan. Coba lagi setelah selesai.');
+            $this->components->error($lock->error() ?? 'Backup sedang berjalan. Coba lagi setelah selesai.');
 
             return self::FAILURE;
         }
@@ -88,16 +89,24 @@ class RestoreCommand extends PackageCommand
                 $password = (string) $this->secret('Password backup');
             }
             $file->checkPassword($password);
+            $checksum = self::recordedChecksum($connection, basename($local ?: $backup['path']));
+            $this->components->task('Memeriksa file backup', fn () => $file->verify($password, $checksum));
             $this->components->task('Mencoba login dengan program restore', fn () => $restorer->probe($target));
 
             $kept = $packageTables->capture($targetName);
+            $wipe = (bool) $this->option('wipe');
 
-            if ($existing !== []) {
+            // MySQL: DDL langsung tersimpan, jadi dikosongkan dulu. PostgreSQL: dikosongkan di
+            // transaksi restore, sehingga restore yang gagal tidak mengubah apa pun.
+            if ($existing !== [] && ! $target->isPostgres()) {
                 $this->components->task('Menghapus tabel lama di database tujuan', fn () => $wiper->wipe($target));
             }
 
             $startedAt = microtime(true);
-            $this->components->task('Restore', fn () => $restorer->restore($file, $target, $password));
+            $this->components->task(
+                $wipe && $target->isPostgres() ? 'Menghapus isi lama dan restore (satu transaksi)' : 'Restore',
+                fn () => $restorer->restore($file, $target, $password, $wipe),
+            );
 
             if ($kept) {
                 $missing = [];
@@ -125,6 +134,21 @@ class RestoreCommand extends PackageCommand
                 @unlink($downloaded);
             }
             $lock->release();
+        }
+    }
+
+    /** Checksum yang dicatat saat file ini dibuat, bila riwayatnya ada. */
+    public static function recordedChecksum(?string $connection, string $fileName): ?string
+    {
+        try {
+            return BackupLog::query()
+                ->when($connection, fn ($query) => $query->where('connection', $connection))
+                ->where('file_name', $fileName)
+                ->whereNotNull('checksum')
+                ->latest('id')
+                ->value('checksum');
+        } catch (Throwable) {
+            return null; // tabel riwayat belum ada (mis. restore di server baru)
         }
     }
 

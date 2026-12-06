@@ -3,6 +3,7 @@
 namespace Manggcen\ManggdbBackup;
 
 use Carbon\CarbonInterface;
+use Illuminate\Support\Facades\Log;
 use Manggcen\ManggdbBackup\Models\BackupLog;
 use Manggcen\ManggdbBackup\Support\Lock;
 use Manggcen\ManggdbBackup\Support\Paths;
@@ -14,6 +15,9 @@ use Manggcen\ManggdbBackup\Support\Paths;
  */
 class BackupScheduler
 {
+    /** Diisi tick() bila file kunci tidak bisa dibuka (bukan karena backup lain berjalan). */
+    public ?string $lockError = null;
+
     public function __construct(private readonly BackupManager $manager)
     {
     }
@@ -28,6 +32,11 @@ class BackupScheduler
 
         $lock = new Lock();
         if (! $lock->acquire()) {
+            $this->lockError = $lock->error();
+            if ($this->lockError) {
+                Log::error('manggdb-backup: '.$this->lockError);
+            }
+
             return null;
         }
 
@@ -49,6 +58,8 @@ class BackupScheduler
             foreach ($connections ?? (array) config('manggdb-backup.connections', []) as $connection) {
                 if ($this->isDue($connection)) {
                     $logs[] = $this->manager->backup($connection, BackupLog::TRIGGER_SCHEDULED);
+                } elseif ($partial = $this->partialToRetry($connection)) {
+                    $logs[] = $this->manager->completePartial($partial);
                 }
             }
 
@@ -67,8 +78,10 @@ class BackupScheduler
             return false;
         }
 
+        // Tersimpan sebagian juga dihitung: tujuan yang gagal disusulkan dengan file yang sama
+        // (partialToRetry), bukan dengan dump baru yang menumpuk di tujuan yang sehat.
         $succeeded = BackupLog::where('connection', $connection)
-            ->where('status', BackupLog::STATUS_SUCCESS)
+            ->whereIn('status', BackupLog::STORED_STATUSES)
             ->where('started_at', '>=', $slot)
             ->exists();
 
@@ -77,13 +90,32 @@ class BackupScheduler
         }
 
         // Jangan coba ulang tiap menit kalau gagal (internet mati, kredensial salah).
-        $retryAfter = max(1, (int) config('manggdb-backup.schedule.retry_after_minutes', 60));
-
         return ! BackupLog::where('connection', $connection)
             ->where('trigger', BackupLog::TRIGGER_SCHEDULED)
             ->where('status', BackupLog::STATUS_FAILED)
-            ->where('started_at', '>=', $slot->max($now->copy()->subMinutes($retryAfter)))
+            ->where('started_at', '>=', $slot->max($now->copy()->subMinutes(self::retryAfter())))
             ->exists();
+    }
+
+    /** Backup terakhir koneksi ini tersimpan sebagian dan jeda coba ulang sudah lewat. */
+    public function partialToRetry(string $connection, ?CarbonInterface $now = null): ?BackupLog
+    {
+        $now ??= now();
+        $latest = BackupLog::where('connection', $connection)
+            ->whereIn('status', BackupLog::STORED_STATUSES)
+            ->latest('id')
+            ->first();
+
+        if (! $latest?->isPartial() || $latest->updated_at?->gt($now->copy()->subMinutes(self::retryAfter()))) {
+            return null;
+        }
+
+        return $latest;
+    }
+
+    private static function retryAfter(): int
+    {
+        return max(1, (int) config('manggdb-backup.schedule.retry_after_minutes', 60));
     }
 
     /** Perkiraan backup terjadwal berikutnya untuk satu koneksi, null bila tidak dijadwalkan. */
@@ -101,6 +133,27 @@ class BackupScheduler
         }
 
         $candidates = [];
+
+        // Backup terjadwal hari ini gagal: dicoba lagi setelah jeda, bukan menunggu jam berikutnya.
+        $slot = $this->currentSlot($now);
+        if ($slot !== null) {
+            $failed = BackupLog::where('connection', $connection)
+                ->where('trigger', BackupLog::TRIGGER_SCHEDULED)
+                ->where('status', BackupLog::STATUS_FAILED)
+                ->where('started_at', '>=', $slot)
+                ->latest('started_at')
+                ->first();
+            $succeeded = BackupLog::where('connection', $connection)
+                ->whereIn('status', BackupLog::STORED_STATUSES)
+                ->where('started_at', '>=', $slot)
+                ->exists();
+
+            if ($failed && ! $succeeded) {
+                // isDue memakai ">=", jadi coba ulang terjadi semenit setelah jeda habis.
+                $candidates[] = $failed->started_at->copy()->addMinutes(self::retryAfter() + 1)->startOfMinute();
+            }
+        }
+
         foreach ($times as $time) {
             $today = $now->copy()->setTimeFromTimeString($time)->startOfMinute();
             $candidates[] = $today > $now ? $today : $today->copy()->addDay();

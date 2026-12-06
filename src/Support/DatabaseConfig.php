@@ -2,6 +2,7 @@
 
 namespace Manggcen\ManggdbBackup\Support;
 
+use Illuminate\Support\ConfigurationUrlParser;
 use Manggcen\ManggdbBackup\Exceptions\BackupException;
 
 final class DatabaseConfig
@@ -25,6 +26,12 @@ final class DatabaseConfig
 
         if (! is_array($config)) {
             throw new BackupException("Koneksi database \"{$connection}\" tidak ada di config/database.php.");
+        }
+
+        // DB_URL (Laravel Cloud, Railway, Heroku, Forge): isinya menimpa host/database/username
+        // bawaan, sama seperti yang dilakukan Laravel saat membuka koneksi.
+        if (! empty($config['url'])) {
+            $config = (new ConfigurationUrlParser())->parseConfiguration($config);
         }
 
         $driver = (string) ($config['driver'] ?? '');

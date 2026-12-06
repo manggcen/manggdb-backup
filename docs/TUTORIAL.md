@@ -168,7 +168,7 @@ Semua pengaturan punya nilai bawaan. Isi yang perlu saja. Pengaturan yang diubah
 | `MANGGDB_BACKUP_PASSWORD` | kosong | Password zip AES-256. Kosong berarti tanpa password. |
 | `MANGGDB_BACKUP_DAILY_AT` | `02:00` | Jam backup harian, pisah koma. |
 | `MANGGDB_BACKUP_SCHEDULE` | `true` | `false` mematikan backup otomatis. |
-| `MANGGDB_BACKUP_RETRY_AFTER` | `60` | Menit sebelum backup terjadwal yang gagal dicoba lagi. |
+| `MANGGDB_BACKUP_RETRY_AFTER` | `60` | Menit sebelum backup terjadwal yang gagal dicoba lagi, atau sebelum tujuan simpan yang gagal disusulkan. |
 | `MANGGDB_BACKUP_EXCLUDE_TABLES` | kosong | Tabel yang tidak dibackup sama sekali. |
 | `MANGGDB_BACKUP_SCHEMA_ONLY_TABLES` | `sessions,cache,cache_locks` | Tabel yang hanya dibackup strukturnya. |
 | `MANGGDB_BACKUP_COMPRESSION_LEVEL` | `6` | Level gzip 1 (cepat) sampai 9 (paling kecil). |
@@ -215,7 +215,7 @@ Dengan nilai bawaan dan backup setiap hari, kira-kira tersisa: 7 backup harian m
 
 ## 7. Tujuan simpan
 
-Bisa lebih dari satu sekaligus. Kalau satu tujuan gagal, tujuan lain tetap diisi, tetapi backup dicatat **gagal** supaya kamu tahu ada yang perlu diperbaiki.
+Bisa lebih dari satu sekaligus. Kalau satu tujuan gagal, tujuan lain tetap diisi dan backup dicatat **sebagian** (warna kuning di panel, email dikirim seperti saat gagal). File yang sudah tersimpan bisa diunduh dan di-restore. Tujuan yang gagal dicoba lagi otomatis setiap `MANGGDB_BACKUP_RETRY_AFTER` menit dengan **file yang sama**, tanpa dump baru, jadi tujuan yang sehat tidak penuh oleh salinan. File setengah jadi di tujuan yang gagal dihapus.
 
 ### Local
 
@@ -253,11 +253,15 @@ Package memakai OAuth dengan akun Google kamu sendiri. Service account tidak bis
 
 **Langkah 1. Buat OAuth Client di Google Cloud Console**
 
-1. Buka console.cloud.google.com, buat project baru (misalnya "Backup Aplikasi").
-2. Menu **APIs & Services > Library**, cari **Google Drive API**, klik **Enable**.
-3. Menu **APIs & Services > OAuth consent screen**: pilih **External**, isi nama aplikasi dan email, simpan. Di bagian scope tidak perlu menambah apa pun.
-4. Di halaman OAuth consent screen, klik **Publish app** sehingga statusnya **In production**. Ini penting: selama statusnya **Testing**, refresh token kedaluwarsa setelah 7 hari dan backup ke Drive akan berhenti. Aplikasi yang hanya dipakai sendiri tidak perlu diverifikasi Google; saat login akan muncul peringatan "Google hasn't verified this app", klik **Advanced** lalu lanjutkan.
-5. Menu **APIs & Services > Credentials > Create credentials > OAuth client ID**, pilih jenis **Desktop app**. Catat **Client ID** dan **Client secret**.
+1. Buat project: https://console.cloud.google.com/projectcreate. Pastikan project itu yang terpilih di kiri atas.
+2. Aktifkan Drive API: https://console.cloud.google.com/apis/library/drive.googleapis.com, klik **Enable**.
+3. Isi data aplikasi: https://console.cloud.google.com/auth/overview, klik **Get started**. Isi nama aplikasi, email dukungan, Audience **External**, email kontak, lalu **Create**.
+4. Atur siapa yang boleh login: https://console.cloud.google.com/auth/audience. Ada dua pilihan:
+   - **Publish app** (status **In production**). Token tidak kedaluwarsa. Google bisa meminta data branding (halaman beranda, kebijakan privasi, domain) sebelum bisa diterbitkan. Akses `drive.file` tidak butuh verifikasi Google; saat login muncul peringatan "Google hasn't verified this app", klik **Advanced** lalu lanjutkan.
+   - **Tetap Testing**, lalu tambahkan email akun Google tujuan backup di **Test users**. Lebih cepat, tetapi **akses kedaluwarsa setiap 7 hari**: backup ke Drive tercatat "Sebagian" dengan pesan `invalid_grant`, dan `gdrive-auth` harus dijalankan ulang. Cocok untuk mencoba, tidak untuk produksi.
+
+   Akun yang belum ada di Test users akan ditolak dengan "Access blocked ... Error 403: access_denied".
+5. Buat client: https://console.cloud.google.com/auth/clients/create, jenis **Desktop app**, lalu **Create**. Catat **Client ID** dan **Client secret** (atau **Download JSON**). Secret hanya tampil sekali; bila terlewat, buka client itu dan klik **Add secret**.
 
 **Langkah 2. Hubungkan dari server**
 
@@ -369,9 +373,10 @@ php artisan manggdb-backup:restore --wipe
 - `--wipe` menghapus semua tabel di database tujuan dulu. Tanpa `--wipe`, restore ditolak bila database tujuan tidak kosong.
 - Kamu akan diminta konfirmasi. Di `APP_ENV=production` kamu juga diminta mengetik nama database.
 - Password diambil dari `MANGGDB_BACKUP_PASSWORD`, atau ditanyakan bila kosong.
-- Sebelum menghapus apa pun, package memastikan password backup benar dan program `mysql`/`psql` bisa login ke database tujuan.
-- PostgreSQL di-restore dalam satu transaksi: kalau ada error, database tujuan kembali seperti sebelum restore.
+- Sebelum menghapus apa pun, package membaca seluruh file backup (password, gzip utuh, checksum sama dengan catatan saat backup dibuat) dan memastikan program `mysql`/`psql` bisa login ke database tujuan. File rusak atau terpotong ditolak sebelum database disentuh.
+- PostgreSQL: penghapusan isi lama dan restore berjalan dalam satu transaksi. Kalau ada error, database tujuan kembali seperti sebelum restore. Yang dihapus `--wipe`: tabel, view, sequence, function, procedure, dan type di schema `public`, serta schema lain milik user database itu. Objek milik extension tidak disentuh.
 - MySQL/MariaDB tidak bisa dibatalkan di tengah jalan. Kalau restore gagal di tengah file, database tujuan berisi sebagian. Karena itu, coba dulu ke database kosong dengan `--to`.
+- `DEFINER=user@host` dibuang dari view, trigger, procedure, dan event, saat backup maupun saat restore. Restore bisa dilakukan user database biasa (hosting) tanpa hak SUPER.
 
 ### Pilihan lain
 
@@ -481,6 +486,9 @@ Jalankan `php artisan manggdb-backup:check` (atau minta penyedia hosting menjala
 
 ## 13. Pemecahan masalah
 
+**Catatan "Tabel bukan InnoDB tidak ikut snapshot"**
+Backup dibuat dari satu snapshot transaksi, jadi semua tabel InnoDB konsisten satu sama lain walau aplikasi tetap menulis. Tabel MyISAM, Aria, atau MEMORY tidak ikut snapshot: bila ditulis saat backup berjalan, isinya bisa setengah berubah. Ubah ke InnoDB (`ALTER TABLE nama ENGINE=InnoDB;`), atau jadwalkan backup saat sepi.
+
 **`pg_dump versi X lebih lama dari server PostgreSQL Y`**
 Pasang `postgresql-client-Y` (lihat [Syarat](#2-syarat)). Bila sudah terpasang di lokasi tak biasa, isi `MANGGDB_BACKUP_PG_DUMP_PATH`.
 
@@ -495,6 +503,18 @@ File itu dibuat oleh versi lama package atau alat lain. Backup dari package ini 
 
 **`Authentication plugin 'mysql_native_password' cannot be loaded` (error 2059)**
 Program klien MySQL 9 ke atas dipakai ke server MariaDB (atau MySQL lama). Backup tetap jalan karena package otomatis pindah ke dump PHP murni, dan `check` memberi PERHATIAN. Restore dan verify butuh klien yang cocok: pasang `mariadb-client` (berisi `mariadb-dump` dan `mariadb`), atau arahkan `MANGGDB_BACKUP_MYSQLDUMP_PATH` dan `MANGGDB_BACKUP_MYSQL_PATH` ke program yang cocok. Restore selalu mencoba login dulu sebelum menghapus tabel, jadi database tujuan tidak tersentuh bila kliennya tidak cocok.
+
+**Restore MySQL/MariaDB gagal: `max_allowed_packet` atau `Lost connection` / `server has gone away`**
+Ada baris (biasanya kolom BLOB berisi file) yang lebih besar dari batas paket server tujuan. Bawaan MariaDB 16 MB, MySQL 64 MB. Naikkan di server tujuan, mis. `max_allowed_packet = 256M` di bagian `[mysqld]`, restart, lalu ulangi restore. Backup tidak terpengaruh: package sudah memakai batas 1 GB saat dump.
+
+**`File kunci ... tidak bisa dibuka (izin ditolak)`**
+Cron, web server, dan perintah artisan berjalan sebagai user berbeda, misalnya cron sebagai `root` dan web server sebagai `www-data`. Jalankan cron sebagai user web server (`crontab -u www-data -e`), atau beri izin tulis ke `storage/framework/manggdb-backup.lock` untuk keduanya. Panel juga memberi peringatan bila ada backup yang antri lebih dari 3 menit.
+
+**Riwayat menunjukkan "Sebagian"**
+Backup tersimpan di sebagian tujuan. Keterangannya menyebut tujuan yang gagal dan alasannya. Perbaiki tujuannya (cek dengan tombol **Uji tujuan simpan** di Pengaturan); file yang sama disusulkan otomatis.
+
+**Restore ditolak: `checksum beda` atau `File backup terpotong`**
+File di tujuan itu rusak. Pilih backup lain (`manggdb-backup:list`) atau ambil dari tujuan lain dengan `--disk`.
 
 **Restore ditolak: `Database tujuan tidak kosong`**
 Tambahkan `--wipe`, atau restore ke database kosong dengan `--to`.

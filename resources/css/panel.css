@@ -134,6 +134,7 @@ h3 { font-size: 1rem; margin: 0 0 .5rem; }
 .day { display: block; height: 1.75rem; border-radius: 3px; }
 .day-success { background: var(--ok); }
 .day-failed { background: var(--bad); }
+.day-partial { background: var(--warn); }
 .day-none { background: transparent; border: 1px dashed var(--muted); }
 .strip .day:last-child, .legend .day-today { outline: 2px solid var(--ink); outline-offset: 1px; }
 .legend .day-today { outline-width: 1.5px; }
@@ -151,6 +152,7 @@ h3 { font-size: 1rem; margin: 0 0 .5rem; }
 .tag { display: inline-block; padding: .1rem .5rem; border-radius: 4px; font-size: .8125rem; font-weight: 600; white-space: nowrap; }
 .tag-success { color: var(--ok); background: var(--ok-bg); }
 .tag-failed { color: var(--bad); background: var(--bad-bg); }
+.tag-partial { color: var(--warn); background: var(--warn-bg); }
 .tag-running, .tag-queued { color: var(--info); background: var(--info-bg); }
 
 /* Pesan */

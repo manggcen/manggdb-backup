@@ -3,16 +3,18 @@
 namespace Manggcen\ManggdbBackup\Commands;
 
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 use Manggcen\ManggdbBackup\BackupScheduler;
 use Manggcen\ManggdbBackup\Dumpers\DumperFactory;
 use Manggcen\ManggdbBackup\Dumpers\FallbackMysqlDumper;
 use Manggcen\ManggdbBackup\Dumpers\MysqlDumper;
-use Manggcen\ManggdbBackup\Exceptions\ClientIncompatibleException;
 use Manggcen\ManggdbBackup\Dumpers\PhpMysqlDumper;
+use Manggcen\ManggdbBackup\Exceptions\ClientIncompatibleException;
 use Manggcen\ManggdbBackup\Restore\Restorer;
 use Manggcen\ManggdbBackup\Support\Archiver;
 use Manggcen\ManggdbBackup\Support\DatabaseConfig;
+use Manggcen\ManggdbBackup\Support\Disks;
+use Manggcen\ManggdbBackup\Support\Lock;
+use Manggcen\ManggdbBackup\Support\MysqlEngines;
 use Manggcen\ManggdbBackup\Support\Paths;
 use Manggcen\ManggdbBackup\Support\StreamingProcess;
 use Throwable;
@@ -32,6 +34,7 @@ class CheckCommand extends PackageCommand
         $this->result('Ekstensi zlib', extension_loaded('zlib'));
         $this->result('proc_open (untuk menjalankan mysqldump/pg_dump)', StreamingProcess::canRun(), 'dimatikan lewat disable_functions');
         $this->checkTemporaryDirectory();
+        $this->checkLock();
 
         $this->components->info('Password backup');
         if ((string) config('manggdb-backup.password') === '') {
@@ -60,6 +63,10 @@ class CheckCommand extends PackageCommand
 
         $this->components->info('Jadwal');
         $this->checkSchedule();
+
+        if (config('manggdb-backup.panel.path_fallback')) {
+            $this->warnLine('MANGGDB_BACKUP_PANEL_PATH kosong, jadi panel memakai alamat bawaan /manggdb-backup');
+        }
 
         $this->newLine();
         $this->failed
@@ -112,6 +119,12 @@ class CheckCommand extends PackageCommand
             if (! $incompatible) {
                 $this->result("{$connection}: dump dengan ".$dumper->description(), true);
             }
+            if ($tables = MysqlEngines::nonTransactional($db)) {
+                $this->warnLine("{$connection}: ".MysqlEngines::note($tables).' Ubah ke InnoDB bila bisa (ALTER TABLE ... ENGINE=InnoDB)');
+            }
+            if (! $db->isPostgres() && ! $this->canReadEvents($connection)) {
+                $this->warnLine("{$connection}: user database tidak punya hak EVENT, jadi EVENT tidak ikut dibackup");
+            }
             if ($dumper instanceof PhpMysqlDumper && config('manggdb-backup.dumper') !== 'php') {
                 $this->warnLine("{$connection}: mysqldump tidak bisa dipakai, memakai dump PHP murni (lebih lambat untuk database besar)");
             }
@@ -131,20 +144,47 @@ class CheckCommand extends PackageCommand
         }
     }
 
+    /** Masalah izin cron/web server ketahuan sebelum backup pertama. */
+    private function checkLock(): void
+    {
+        $lock = new Lock();
+        if ($lock->acquire()) {
+            $lock->release();
+            $this->result('File kunci bisa dibuka', true);
+        } elseif ($lock->error()) {
+            $this->result('File kunci', false, $lock->error());
+        } else {
+            $this->components->twoColumnDetail('File kunci', '<fg=gray>sedang dipakai backup yang berjalan</>');
+        }
+    }
+
     private function checkDisk(string $disk): void
     {
         try {
-            $storage = Storage::disk($disk);
+            // Strict: alasan gagal (kredensial salah, token dicabut) ikut ditampilkan.
+            $storage = Disks::strict($disk);
             $path = trim((string) config('manggdb-backup.path'), '/').'/.manggdb-backup-check';
 
-            if ($storage->put($path, 'ok') === false || $storage->get($path) !== 'ok') {
-                throw new \RuntimeException('tidak bisa menulis/membaca file uji');
+            $storage->put($path, 'ok');
+            if ($storage->get($path) !== 'ok') {
+                throw new \RuntimeException('isi file uji tidak sama setelah dibaca lagi');
             }
             $storage->delete($path);
 
             $this->result("{$disk}: bisa ditulis ke ".trim((string) config('manggdb-backup.path'), '/'), true);
         } catch (Throwable $e) {
             $this->result($disk, false, $e->getMessage());
+        }
+    }
+
+    private function canReadEvents(string $connection): bool
+    {
+        try {
+            DB::connection($connection)->select('SHOW EVENTS');
+
+            return true;
+        } catch (Throwable) {
+            return false;
         }
     }
 

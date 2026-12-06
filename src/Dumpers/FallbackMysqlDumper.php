@@ -26,6 +26,11 @@ class FallbackMysqlDumper implements Dumper
             : $this->php->description().', karena '.$this->fallbackReason;
     }
 
+    public function notes(): array
+    {
+        return $this->fallbackReason === null ? $this->binary->notes() : $this->php->notes();
+    }
+
     public function dump(DatabaseConfig $db, string $gzPath): void
     {
         try {

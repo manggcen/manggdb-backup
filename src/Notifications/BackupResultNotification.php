@@ -23,8 +23,10 @@ class BackupResultNotification extends Notification
         $name = (string) config('manggdb-backup.name');
         $ok = $this->log->isSuccessful();
 
+        $result = $ok ? 'berhasil' : ($this->log->isPartial() ? 'TERSIMPAN SEBAGIAN' : 'GAGAL');
+
         $mail = (new MailMessage())
-            ->subject("[{$name}] Backup database ".($ok ? 'berhasil' : 'GAGAL').": {$this->log->connection}")
+            ->subject("[{$name}] Backup database {$result}: {$this->log->connection}")
             ->line("Aplikasi: {$name}")
             ->line("Koneksi: {$this->log->connection} ({$this->log->database})")
             ->line('Waktu: '.$this->log->started_at?->format('d-m-Y H:i:s'))

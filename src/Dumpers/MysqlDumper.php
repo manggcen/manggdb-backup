@@ -6,12 +6,16 @@ use Illuminate\Support\Facades\DB;
 use Manggcen\ManggdbBackup\Exceptions\BackupException;
 use Manggcen\ManggdbBackup\Exceptions\ClientIncompatibleException;
 use Manggcen\ManggdbBackup\Support\DatabaseConfig;
+use Manggcen\ManggdbBackup\Support\DefinerFilter;
 use Manggcen\ManggdbBackup\Support\MysqlOptionFile;
 use Manggcen\ManggdbBackup\Support\GzipWriter;
 use Manggcen\ManggdbBackup\Support\StreamingProcess;
 
 class MysqlDumper implements Dumper
 {
+    /** @var list<string> */
+    private array $notes = [];
+
     public function __construct(
         private readonly string $binary,
         private readonly string $version,
@@ -22,6 +26,11 @@ class MysqlDumper implements Dumper
     public function description(): string
     {
         return "{$this->version} ({$this->binary})";
+    }
+
+    public function notes(): array
+    {
+        return $this->notes;
     }
 
     public function programName(): string
@@ -51,15 +60,23 @@ class MysqlDumper implements Dumper
     {
         $defaultsFile = MysqlOptionFile::create($db);
         $writer = new GzipWriter($gzPath, $this->options->compressionLevel);
+        $this->notes = [];
 
         try {
             $skipped = array_merge($this->options->excludeTables, $this->options->schemaOnlyTables);
             $args = $this->baseArguments($defaultsFile);
+            // mysqldump menulis EVENT setelah data; bila hak EVENT tidak ada, dump gagal di
+            // akhir. Jadi dicek dulu, dan EVENT dilewati dengan catatan di riwayat.
+            if ($this->canReadEvents($db)) {
+                $args[] = '--events';
+            } else {
+                $this->notes[] = 'EVENT tidak ikut dibackup karena user database tidak punya hak EVENT.';
+            }
             foreach ($skipped as $table) {
                 $args[] = "--ignore-table={$db->database}.{$table}";
             }
             $args[] = $db->database;
-            $this->runDump($args, $writer);
+            $this->runFiltered($args, $writer);
 
             $schemaOnly = $this->existingTables($db, $this->options->schemaOnlyTables);
             if ($schemaOnly !== []) {
@@ -67,7 +84,7 @@ class MysqlDumper implements Dumper
                 $args[] = '--no-data';
                 $args[] = $db->database;
                 array_push($args, ...$schemaOnly);
-                $this->runDump($args, $writer);
+                $this->runFiltered($args, $writer);
             }
 
             $writer->close();
@@ -89,7 +106,21 @@ class MysqlDumper implements Dumper
             '--triggers',
             '--no-tablespaces',
             '--default-character-set=utf8mb4',
+            // Bawaan klien MariaDB 16 MB: baris BLOB yang lebih besar membuat dump putus (error 2013).
+            '--max-allowed-packet=1G',
         ];
+    }
+
+    /**
+     * Dump dengan DEFINER dibuang, sama seperti dump PHP.
+     *
+     * @param  list<string>  $args
+     */
+    private function runFiltered(array $args, GzipWriter $writer): void
+    {
+        $filter = new DefinerFilter();
+        $this->runDump($args, fn (string $chunk) => $writer->write($filter->push($chunk)));
+        $writer->write($filter->finish());
     }
 
     /**
@@ -135,6 +166,17 @@ class MysqlDumper implements Dumper
         }
 
         throw new BackupException($message);
+    }
+
+    private function canReadEvents(DatabaseConfig $db): bool
+    {
+        try {
+            DB::connection($db->connection)->select('SHOW EVENTS');
+
+            return true;
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     /**

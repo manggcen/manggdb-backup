@@ -35,7 +35,7 @@ class VerifyCommand extends PackageCommand
 
         $lock = new Lock();
         if (! $lock->acquire()) {
-            $this->components->error('Backup sedang berjalan. Coba lagi setelah selesai.');
+            $this->components->error($lock->error() ?? 'Backup sedang berjalan. Coba lagi setelah selesai.');
 
             return self::FAILURE;
         }
@@ -84,9 +84,13 @@ class VerifyCommand extends PackageCommand
             $downloaded = $remote->download($disk, $backup['path']);
             $file = new BackupFile($downloaded);
 
+            $password = (string) config('manggdb-backup.password');
+            $file->verify($password, $log?->checksum);
             $restorer->probe($verify);
-            $wiper->wipe($verify);
-            $restorer->restore($file, $verify, (string) config('manggdb-backup.password'));
+            if (! $verify->isPostgres()) {
+                $wiper->wipe($verify);
+            }
+            $restorer->restore($file, $verify, $password, wipePostgres: true);
 
             $tables = $wiper->tables($verify);
             $rows = 0;

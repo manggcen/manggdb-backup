@@ -4,7 +4,6 @@ namespace Manggcen\ManggdbBackup;
 
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Notification;
-use Illuminate\Support\Facades\Storage;
 use Manggcen\ManggdbBackup\Dumpers\DumperFactory;
 use Manggcen\ManggdbBackup\Exceptions\BackupException;
 use Manggcen\ManggdbBackup\Models\BackupLog;
@@ -12,6 +11,8 @@ use Manggcen\ManggdbBackup\Notifications\BackupResultNotification;
 use Manggcen\ManggdbBackup\Retention\BackupCleaner;
 use Manggcen\ManggdbBackup\Support\Archiver;
 use Manggcen\ManggdbBackup\Support\DatabaseConfig;
+use Manggcen\ManggdbBackup\Support\Disks;
+use Manggcen\ManggdbBackup\Support\MysqlEngines;
 use Manggcen\ManggdbBackup\Support\Paths;
 use Throwable;
 
@@ -55,6 +56,11 @@ class BackupManager
 
             $dumper->dump($db, $gzPath);
             $log->dumper = mb_substr($dumper->description(), 0, 255);
+            $noteList = $dumper->notes();
+            if ($tables = MysqlEngines::nonTransactional($db)) {
+                $noteList[] = MysqlEngines::note($tables);
+            }
+            $notes = $noteList === [] ? '' : ' Catatan: '.implode(' ', $noteList);
             $this->archiver->verifyGzip($gzPath);
 
             $finalPath = $gzPath;
@@ -83,11 +89,12 @@ class BackupManager
             }
 
             if ($errors !== []) {
-                $log->status = BackupLog::STATUS_FAILED;
-                $log->message = 'Tersimpan di '.implode(', ', array_keys($stored)).', tetapi gagal di: '.implode(' | ', $errors);
+                // Tujuan yang gagal dicoba lagi nanti dengan file ini, tanpa dump baru.
+                $log->status = BackupLog::STATUS_PARTIAL;
+                $log->message = 'Tersimpan di '.implode(', ', array_keys($stored)).', tetapi gagal di: '.implode(' | ', $errors).$notes;
             } else {
                 $log->status = BackupLog::STATUS_SUCCESS;
-                $log->message = 'Tersimpan di '.implode(', ', array_keys($stored)).'.';
+                $log->message = 'Tersimpan di '.implode(', ', array_keys($stored)).'.'.$notes;
             }
         } catch (Throwable $e) {
             Log::error('manggdb-backup: backup gagal', ['connection' => $connection, 'error' => $e->getMessage()]);
@@ -103,7 +110,7 @@ class BackupManager
         $log->duration_seconds = round(microtime(true) - $startedAt, 2);
         $log->save();
 
-        if ($log->isSuccessful() && config('manggdb-backup.retention.enabled')) {
+        if ($log->hasFile() && config('manggdb-backup.retention.enabled')) {
             $this->cleanup($log);
         }
 
@@ -123,33 +130,145 @@ class BackupManager
 
         foreach ((array) config('manggdb-backup.disks', []) as $disk) {
             try {
-                $storage = Storage::disk($disk);
                 $stream = fopen($localPath, 'rb');
-
-                try {
-                    $written = $storage->writeStream($remotePath, $stream);
-                } finally {
-                    if (is_resource($stream)) {
-                        fclose($stream);
-                    }
+                if ($stream === false) {
+                    throw new BackupException("tidak bisa membaca {$localPath}");
                 }
 
-                if ($written === false) {
-                    throw new BackupException('penulisan ditolak');
-                }
-
-                $remoteSize = (int) $storage->size($remotePath);
-                if ($remoteSize !== $size) {
-                    throw new BackupException("ukuran tidak sama setelah upload ({$remoteSize} dari {$size} byte)");
-                }
-
+                $this->upload($disk, $remotePath, $stream, $size);
                 $stored[$disk] = $remotePath;
             } catch (Throwable $e) {
-                $errors[] = "{$disk}: ".$e->getMessage();
+                $errors[] = "{$disk}: ".self::shortError($e);
             }
         }
 
         return [$stored, $errors];
+    }
+
+    /**
+     * Tulis satu file ke satu disk lalu cocokkan ukurannya. File yang gagal / setengah jadi
+     * dihapus, supaya tidak dianggap backup terbaru oleh list, restore, dan aturan simpan.
+     *
+     * @param  resource  $stream  ditutup oleh method ini
+     */
+    private function upload(string $disk, string $remotePath, $stream, int $size): void
+    {
+        $storage = Disks::strict($disk);
+
+        try {
+            try {
+                // Disk lokal: hanya pemilik yang bisa membaca (hosting bersama). S3/Drive tidak
+                // diberi ACL karena sebagian penyedia (mis. R2) menolaknya; bucket sudah privat.
+                $options = config("filesystems.disks.{$disk}.driver") === 'local' ? ['visibility' => 'private'] : [];
+                $storage->writeStream($remotePath, $stream, $options);
+            } finally {
+                if (is_resource($stream)) {
+                    fclose($stream);
+                }
+            }
+
+            $remoteSize = (int) $storage->size($remotePath);
+            if ($remoteSize !== $size) {
+                throw new BackupException("ukuran tidak sama setelah upload ({$remoteSize} dari {$size} byte)");
+            }
+        } catch (Throwable $e) {
+            $this->abortMultipartUpload($storage, $e);
+            try {
+                $storage->delete($remotePath);
+            } catch (Throwable) {
+                // File memang tidak ada, atau disk tidak bisa dihubungi sama sekali.
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Upload multipart S3 yang gagal meninggalkan potongan yang tidak terlihat sebagai file
+     * tetapi tetap ditagih penyedia. Batalkan supaya potongannya dihapus.
+     */
+    private function abortMultipartUpload(object $storage, Throwable $e): void
+    {
+        for ($cause = $e; $cause; $cause = $cause->getPrevious()) {
+            if (class_exists(\Aws\Exception\MultipartUploadException::class)
+                && $cause instanceof \Aws\Exception\MultipartUploadException
+                && method_exists($storage, 'getClient')) {
+                try {
+                    $storage->getClient()->abortMultipartUpload($cause->getState()->getId());
+                } catch (Throwable) {
+                    // Lifecycle rule bucket bisa membersihkannya nanti.
+                }
+
+                return;
+            }
+        }
+    }
+
+    /**
+     * Pesan gagal yang pendek untuk riwayat dan email. Error multipart S3 berisi pesan yang
+     * sama untuk setiap bagian beserta URL-nya; cukup satu.
+     */
+    private static function shortError(Throwable $e): string
+    {
+        $message = (string) preg_replace('/\s+/', ' ', $e->getMessage());
+
+        if (str_contains($message, 'The following parts had errors')) {
+            $head = trim(strstr($message, ' An exception occurred while uploading parts', true) ?: '');
+            $cause = preg_match('/cURL error \d+: [^(]+/', $message, $m) ? $m[0]
+                : (preg_match('/AWS HTTP error: ([^-]+)/', $message, $m) ? $m[1] : '');
+            $message = trim($head.' Upload multipart gagal: '.trim($cause));
+        }
+
+        return mb_strlen($message) > 600 ? mb_substr($message, 0, 600).'...' : $message;
+    }
+
+    /**
+     * Backup yang tersimpan sebagian: salin file dari tujuan yang berhasil ke tujuan yang
+     * belum punya, tanpa dump baru. Dipanggil BackupScheduler setelah jeda coba ulang.
+     */
+    public function completePartial(BackupLog $log): BackupLog
+    {
+        $missing = $log->missingDisks();
+        $disks = (array) $log->disks;
+        $source = array_key_first($disks);
+
+        if (! $log->isPartial() || $source === null) {
+            return $log;
+        }
+
+        $path = $disks[$source];
+        $errors = [];
+
+        foreach ($missing as $disk) {
+            try {
+                $stream = Disks::strict($source)->readStream($path);
+                if (! is_resource($stream)) {
+                    throw new BackupException("file tidak bisa dibaca dari {$source}");
+                }
+                $this->upload($disk, $path, $stream, (int) $log->file_size);
+                $disks[$disk] = $path;
+            } catch (Throwable $e) {
+                $errors[] = "{$disk}: ".self::shortError($e);
+            }
+        }
+
+        $log->disks = $disks;
+        if ($errors === []) {
+            $log->status = BackupLog::STATUS_SUCCESS;
+            // Tujuan yang gagal bisa saja sudah dicabut dari pengaturan: tidak ada yang disalin.
+            $log->message = 'Tersimpan di '.implode(', ', array_keys($disks)).($missing === []
+                ? ' (tujuan yang sempat gagal sudah tidak dipakai lagi).'
+                : ' (tujuan yang sempat gagal sudah disusulkan).');
+        } else {
+            $log->message = 'Tersimpan di '.implode(', ', array_keys($disks)).', tetapi gagal di: '.implode(' | ', $errors);
+        }
+        $log->save();
+
+        if ($log->isSuccessful() && config('manggdb-backup.retention.enabled')) {
+            $this->cleanup($log);
+        }
+
+        return $log;
     }
 
     private function cleanup(BackupLog $log): void

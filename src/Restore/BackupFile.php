@@ -34,6 +34,22 @@ final class BackupFile
         $zip->close();
     }
 
+    /**
+     * Baca seluruh file sebelum database disentuh: checksum sama dengan catatan backup (bila
+     * ada), password benar, dan gzip utuh sampai akhir. File rusak atau terpotong ditolak di
+     * sini, bukan di tengah restore setelah isi lama terhapus.
+     */
+    public function verify(?string $password = null, ?string $checksum = null): void
+    {
+        if ($checksum !== null && $checksum !== '' && ! hash_equals($checksum, (string) hash_file('sha256', $this->path))) {
+            throw new BackupException('File backup tidak sama dengan yang dicatat saat backup dibuat (checksum beda). File rusak atau terpotong; pilih backup lain.');
+        }
+
+        foreach ($this->sqlChunks($password) as $chunk) {
+            // Hanya membaca sampai akhir; error dilempar oleh sqlChunks().
+        }
+    }
+
     /** @return Generator<int, string> potongan SQL */
     public function sqlChunks(?string $password = null): Generator
     {
@@ -55,7 +71,9 @@ final class BackupFile
 
         try {
             while (! feof($handle)) {
-                $raw = fread($handle, 1 << 20);
+                // 8 KB per baca: data yang sangat mudah dimampatkan mengembang sampai ~1000x,
+                // jadi satu potongan paling besar ~8 MB (64 KB bisa jadi 64 MB dan memori habis).
+                $raw = fread($handle, 1 << 13);
                 if ($raw === false) {
                     throw new BackupException('Gagal membaca file backup.');
                 }

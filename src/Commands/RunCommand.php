@@ -25,7 +25,7 @@ class RunCommand extends PackageCommand
 
         $lock = new Lock();
         if (! $lock->acquire()) {
-            $this->components->error('Backup lain sedang berjalan. Coba lagi setelah selesai.');
+            $this->components->error($lock->error() ?? 'Backup lain sedang berjalan. Coba lagi setelah selesai.');
 
             return self::FAILURE;
         }

@@ -6,7 +6,7 @@ use Manggcen\ManggdbBackup\Exceptions\BackupException;
 
 final class GzipWriter
 {
-    /** @var resource */
+    /** @var resource|null */
     private $handle;
 
     public function __construct(private readonly string $path, int $level)
@@ -23,6 +23,12 @@ final class GzipWriter
 
     public function write(string $data): void
     {
+        if ($data === '') {
+            return;
+        }
+        if (! $this->handle) {
+            throw new BackupException("{$this->path} sudah ditutup.");
+        }
         if (@gzwrite($this->handle, $data) === false) {
             throw new BackupException("Gagal menulis {$this->path} (disk penuh?).");
         }
@@ -30,8 +36,20 @@ final class GzipWriter
 
     public function close(): void
     {
-        if (! @gzclose($this->handle)) {
+        $handle = $this->handle;
+        $this->handle = null;
+
+        if ($handle && ! @gzclose($handle)) {
             throw new BackupException("Gagal menutup {$this->path} (disk penuh?).");
+        }
+    }
+
+    /** Dump yang gagal di tengah tidak meninggalkan file terbuka. */
+    public function __destruct()
+    {
+        if ($this->handle) {
+            @gzclose($this->handle);
+            $this->handle = null;
         }
     }
 }

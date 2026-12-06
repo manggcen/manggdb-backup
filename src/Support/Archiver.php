@@ -51,7 +51,8 @@ class Archiver
 
         try {
             while (! feof($handle)) {
-                $chunk = fread($handle, 1 << 20);
+                // Kecil supaya hasil inflate dari data yang mudah dimampatkan tetap ~8 MB.
+                $chunk = fread($handle, 1 << 13);
                 if ($chunk === false) {
                     throw new BackupException("Gagal membaca {$path}.");
                 }

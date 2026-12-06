@@ -7,12 +7,14 @@ use Manggcen\ManggdbBackup\Dumpers\DumperFactory;
 use Manggcen\ManggdbBackup\Exceptions\BackupException;
 use Manggcen\ManggdbBackup\Exceptions\ClientIncompatibleException;
 use Manggcen\ManggdbBackup\Support\DatabaseConfig;
+use Manggcen\ManggdbBackup\Support\DefinerFilter;
 use Manggcen\ManggdbBackup\Support\MysqlOptionFile;
 use Manggcen\ManggdbBackup\Support\StreamingProcess;
 
 /**
  * Restore file backup ke database lewat program `mysql` / `psql`. PostgreSQL di-restore dalam
- * satu transaksi: kalau ada error, database kembali seperti sebelum restore.
+ * satu transaksi, termasuk pengosongan isi lama: kalau ada error, database kembali seperti
+ * sebelum restore. MySQL tidak bisa begitu (DDL langsung tersimpan), jadi uji dulu dengan --to.
  */
 class Restorer
 {
@@ -20,13 +22,17 @@ class Restorer
     {
     }
 
-    public function restore(BackupFile $file, DatabaseConfig $target, ?string $password = null): void
+    /**
+     * @param  bool  $wipePostgres  PostgreSQL: kosongkan isi lama di transaksi yang sama.
+     *                              MySQL dikosongkan pemanggil lewat DatabaseWiper.
+     */
+    public function restore(BackupFile $file, DatabaseConfig $target, ?string $password = null, bool $wipePostgres = false): void
     {
         $file->checkPassword($password);
         $timeout = (int) config('manggdb-backup.timeout', 3600);
 
         if ($target->isPostgres()) {
-            $this->restorePostgres($file, $target, $password, $timeout);
+            $this->restorePostgres($file, $target, $password, $timeout, $wipePostgres);
         } else {
             $this->restoreMysql($file, $target, $password, $timeout);
         }
@@ -88,19 +94,39 @@ class Restorer
                 $this->mysql($db),
                 "--defaults-extra-file={$defaults}",
                 '--default-character-set=utf8mb4',
+                '--max-allowed-packet=1G',
                 $db->database,
-            ], [], $file->sqlChunks($password), $timeout);
+            ], [], DefinerFilter::stream($file->sqlChunks($password)), $timeout);
         } finally {
             @unlink($defaults);
         }
 
         if ($exitCode !== 0) {
-            $message = "mysql gagal (kode {$exitCode}): ".mb_substr($stderr, 0, 1500);
+            $message = "mysql gagal (kode {$exitCode}): ".self::clientError($stderr);
+            if (preg_match('/max_allowed_packet|packet bigger|Lost connection|gone away/i', $stderr)) {
+                $message .= ' Ada baris yang lebih besar dari max_allowed_packet server tujuan. Naikkan max_allowed_packet di server itu (mis. 256M), lalu ulangi restore.';
+            }
 
             throw ClientIncompatibleException::matches($stderr)
                 ? new ClientIncompatibleException($message.' '.ClientIncompatibleException::HINT)
                 : new BackupException($message);
         }
+    }
+
+    /**
+     * Klien mariadb mencetak ulang perintah yang gagal, termasuk isi BLOB. Yang diambil hanya baris
+     * errornya, supaya riwayat dan email tidak berisi data mentah.
+     */
+    private static function clientError(string $stderr): string
+    {
+        $lines = array_filter(
+            preg_split('/\R/', $stderr) ?: [],
+            fn ($line) => strlen($line) < 1000 && preg_match('/^(ERROR\b|(mysql|mariadb)\S*: )/i', $line),
+        );
+        $text = $lines !== [] ? implode(' ', $lines) : $stderr;
+        $text = (string) preg_replace('/[^\P{C}\t]+/u', ' ', mb_convert_encoding($text, 'UTF-8', 'UTF-8'));
+
+        return mb_substr(trim($text), 0, 1500);
     }
 
     /** @return array{0: list<string>, 1: array<string, string>} */
@@ -127,12 +153,19 @@ class Restorer
         return [$args, $env];
     }
 
-    private function restorePostgres(BackupFile $file, DatabaseConfig $db, ?string $password, int $timeout): void
+    private function restorePostgres(BackupFile $file, DatabaseConfig $db, ?string $password, int $timeout, bool $wipe): void
     {
         [$args, $env] = $this->psqlCommand($db);
         $args[] = '--single-transaction';
 
-        [$exitCode, , $stderr] = StreamingProcess::feed($args, $env, $file->sqlChunks($password), $timeout);
+        $chunks = (function () use ($file, $password, $wipe) {
+            if ($wipe) {
+                yield DatabaseWiper::postgresSql();
+            }
+            yield from $file->sqlChunks($password);
+        })();
+
+        [$exitCode, , $stderr] = StreamingProcess::feed($args, $env, $chunks, $timeout);
 
         if ($exitCode !== 0) {
             throw new BackupException("psql gagal (kode {$exitCode}), database tidak diubah: ".mb_substr($stderr, 0, 1500));

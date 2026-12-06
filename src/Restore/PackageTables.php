@@ -54,6 +54,11 @@ class PackageTables
                 continue;
             }
 
+            // Backup dari versi package lain bisa punya kolom berbeda: hanya kolom yang ada
+            // di tabel sekarang yang dikembalikan.
+            $columns = array_flip(Schema::connection($targetConnection)->getColumnListing($table));
+            $records = array_map(fn (array $record) => array_intersect_key($record, $columns), $records);
+
             $db->transaction(function () use ($db, $table, $records) {
                 $db->table($table)->delete();
                 foreach (array_chunk($records, 200) as $chunk) {

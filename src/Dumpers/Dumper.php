@@ -11,4 +11,11 @@ interface Dumper
 
     /** Keterangan singkat untuk log, mis. "pg_dump 17.11 (/usr/bin/pg_dump)". */
     public function description(): string;
+
+    /**
+     * Catatan untuk riwayat dari dump terakhir, mis. bagian yang dilewati karena hak akses kurang.
+     *
+     * @return list<string>
+     */
+    public function notes(): array;
 }

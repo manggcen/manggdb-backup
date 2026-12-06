@@ -14,6 +14,12 @@ class TickCommand extends PackageCommand
     {
         $logs = $scheduler->tick();
 
+        if ($logs === null && $scheduler->lockError) {
+            $this->components->error($scheduler->lockError);
+
+            return self::FAILURE;
+        }
+
         if ($logs === null) {
             $this->line('Backup lain sedang berjalan.');
 

@@ -12,6 +12,13 @@
             <directory>tests/Feature</directory>
         </testsuite>
     </testsuites>
+    <!-- Test pembukti bug yang belum diperbaiki (docs/audit-bug-putaran-1.md). Jalankan dengan opsi group temuan -->
+    <groups>
+        <exclude>
+            <group>temuan</group>
+            <group>audit-besar</group>
+        </exclude>
+    </groups>
     <source>
         <include>
             <directory>src</directory>

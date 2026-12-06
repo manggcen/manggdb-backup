@@ -28,6 +28,12 @@ class PhpMysqlDumper implements Dumper
 
     private const INSERT_ROWS = 1000;
 
+    /** Kolom yang nilainya bisa puluhan MB atau lebih. */
+    private const LONG_TYPES = ['blob', 'mediumblob', 'longblob', 'text', 'mediumtext', 'longtext'];
+
+    /** Nilai BLOB/TEXT di atas ini dibaca per potongan sebesar ini. */
+    private const LONG_VALUE_BYTES = 1 << 22;
+
     public function __construct(private readonly DumpOptions $options)
     {
     }
@@ -37,8 +43,17 @@ class PhpMysqlDumper implements Dumper
         return 'PHP (PDO) dump';
     }
 
+    /** @var list<string> */
+    private array $notes = [];
+
+    public function notes(): array
+    {
+        return $this->notes;
+    }
+
     public function dump(DatabaseConfig $db, string $gzPath): void
     {
+        $this->notes = [];
         $pdo = $this->connect($db);
         $writer = new GzipWriter($gzPath, $this->options->compressionLevel);
         $startedAt = time();
@@ -65,6 +80,13 @@ class PhpMysqlDumper implements Dumper
         $excluded = array_flip($this->options->excludeTables);
         $schemaOnly = array_flip($this->options->schemaOnlyTables);
 
+        // Sebelum tabel: kolom bisa memakai DEFAULT NEXTVAL(sequence).
+        foreach ($objects['sequences'] as $sequence) {
+            if (! isset($excluded[$sequence])) {
+                $this->dumpSequence($pdo, $sequence, $writer);
+            }
+        }
+
         foreach ($objects['tables'] as $table) {
             if (isset($excluded[$table])) {
                 continue;
@@ -85,6 +107,7 @@ class PhpMysqlDumper implements Dumper
 
         $this->dumpTriggers($pdo, $objects['tables'], $excluded, $writer);
         $this->dumpRoutines($pdo, $db->database, $writer);
+        $this->dumpEvents($pdo, $writer);
 
         $pdo->exec('COMMIT');
 
@@ -126,20 +149,60 @@ class PhpMysqlDumper implements Dumper
         return $pdo;
     }
 
-    /** @return array{tables: list<string>, views: list<string>} */
+    /** @return array{tables: list<string>, views: list<string>, sequences: list<string>} */
     private function listObjects(PDO $pdo, string $database): array
     {
-        $result = ['tables' => [], 'views' => []];
+        $result = ['tables' => [], 'views' => [], 'sequences' => []];
 
         foreach ($pdo->query('SHOW FULL TABLES')->fetchAll(PDO::FETCH_NUM) as [$name, $type]) {
             if ($type === 'VIEW') {
                 $result['views'][] = $name;
             } elseif ($type === 'BASE TABLE') {
                 $result['tables'][] = $name;
+            } elseif ($type === 'SEQUENCE') {
+                $result['sequences'][] = $name;
             }
         }
 
         return $result;
+    }
+
+    /** SEQUENCE MariaDB beserta posisinya, sama seperti mariadb-dump. */
+    private function dumpSequence(PDO $pdo, string $sequence, GzipWriter $writer): void
+    {
+        $name = $this->quoteName($sequence);
+        $create = $this->fetchOne($pdo, "SHOW CREATE SEQUENCE {$name}", PDO::FETCH_NUM)[1];
+        $next = $this->fetchOne($pdo, "SELECT next_not_cached_value FROM {$name}", PDO::FETCH_NUM)[0];
+
+        $writer->write("DROP SEQUENCE IF EXISTS {$name};\n{$create};\nDO SETVAL({$name}, ".(int) $next.", 0);\n\n");
+    }
+
+    private function dumpEvents(PDO $pdo, GzipWriter $writer): void
+    {
+        try {
+            $events = $pdo->query('SHOW EVENTS')->fetchAll(PDO::FETCH_ASSOC);
+        } catch (Throwable) {
+            $this->notes[] = 'EVENT tidak ikut dibackup karena user database tidak punya hak EVENT.';
+
+            return;
+        }
+
+        foreach ($events as $event) {
+            $row = $this->fetchOne($pdo, 'SHOW CREATE EVENT '.$this->quoteName((string) $event['Name']), PDO::FETCH_ASSOC);
+            $create = $row['Create Event'] ?? null;
+            if (! $create) {
+                continue;
+            }
+
+            // Jadwal EVENT ditulis dalam zona waktu EVENT itu sendiri.
+            $zone = $this->quoteValue($pdo, (string) ($row['time_zone'] ?? 'SYSTEM'));
+            $writer->write("DROP EVENT IF EXISTS {$this->quoteName((string) $event['Name'])};\nSET @manggdb_tz = @@time_zone, time_zone = {$zone};\nDELIMITER ;;\n{$this->stripDefiner($create)};;\nDELIMITER ;\nSET time_zone = @manggdb_tz;\n\n");
+        }
+    }
+
+    private function quoteValue(PDO $pdo, string $value): string
+    {
+        return (string) $pdo->quote($value);
     }
 
     private function dumpTableStructure(PDO $pdo, string $table, GzipWriter $writer): void
@@ -160,13 +223,16 @@ class PhpMysqlDumper implements Dumper
         $columns = [];
         $binary = [];
         $bit = [];
+        $long = [];
         foreach ($statement->fetchAll(PDO::FETCH_NUM) as [$name, $type, $extra]) {
             // Kolom generated dihitung ulang oleh MySQL, tidak boleh diisi saat INSERT.
             if (preg_match('/\b(VIRTUAL|STORED|PERSISTENT) GENERATED\b/i', (string) $extra)) {
                 continue;
             }
-            $binary[] = in_array(strtolower((string) $type), self::BINARY_TYPES, true);
-            $bit[] = strtolower((string) $type) === 'bit';
+            $type = strtolower((string) $type);
+            $binary[] = in_array($type, self::BINARY_TYPES, true);
+            $bit[] = $type === 'bit';
+            $long[] = in_array($type, self::LONG_TYPES, true);
             $columns[] = $name;
         }
 
@@ -177,26 +243,49 @@ class PhpMysqlDumper implements Dumper
         $columnList = implode(', ', array_map(fn ($c) => $this->quoteName($c), $columns));
         $prefix = "INSERT INTO {$this->quoteName($table)} ({$columnList}) VALUES\n";
 
-        // Bentuk nilai BIT berbeda antar driver/versi; sebagai angka selalu sama.
-        $selectList = implode(', ', array_map(
-            fn ($column, $isBit) => $isBit ? "{$this->quoteName($column)} + 0" : $this->quoteName($column),
-            $columns,
-            $bit,
-        ));
-        $rows = $pdo->query("SELECT {$selectList} FROM {$this->quoteName($table)}");
+        // Nilai BLOB/TEXT di atas LONG_VALUE_BYTES tidak dibaca utuh: barisnya dicatat lewat
+        // primary key, lalu ditulis belakangan per potongan. Tanpa primary key, dibaca utuh.
+        $key = in_array(true, $long, true) ? $this->primaryKeyPositions($pdo, $table, $columns) : [];
+        $chunked = $key === [] ? [] : array_keys(array_filter($long));
+
+        $rows = $pdo->query("SELECT {$this->selectList($columns, $bit, $chunked)} FROM {$this->quoteName($table)}");
         $buffer = [];
         $bytes = 0;
+        $deferred = [];
 
         while (($row = $rows->fetch(PDO::FETCH_NUM)) !== false) {
+            if ($chunked !== []) {
+                $flags = array_splice($row, count($columns));
+                if (in_array('1', array_map('strval', $flags), true)) {
+                    $deferred[] = array_map(fn ($i) => $row[$i], $key);
+
+                    continue;
+                }
+            }
+
+            $rowBytes = 0;
+            foreach ($row as $value) {
+                $rowBytes += $value === null ? 4 : strlen((string) $value);
+            }
+
+            // Baris besar ditulis langsung per potongan. Kalau dirangkai dulu jadi satu
+            // string, memori bisa 7x ukuran datanya dan melewati memory_limit.
+            if ($rowBytes >= self::INSERT_BYTES) {
+                if ($buffer !== []) {
+                    $writer->write($prefix.implode(",\n", $buffer).";\n");
+                    $buffer = [];
+                    $bytes = 0;
+                }
+                $this->writeLargeRow($pdo, $prefix, $row, $binary, $bit, $writer);
+                unset($row);
+                $this->checkTimeout($startedAt);
+
+                continue;
+            }
+
             $values = [];
             foreach ($row as $i => $value) {
-                $values[] = match (true) {
-                    $value === null => 'NULL',
-                    // BIT dibaca sebagai angka (kolom + 0) dan ditulis sebagai angka.
-                    $bit[$i] => preg_match('/^\d+$/', (string) $value) ? (string) $value : '0',
-                    $binary[$i] => $value === '' ? "''" : '0x'.bin2hex($value),
-                    default => $pdo->quote((string) $value),
-                };
+                $values[] = $this->formatValue($pdo, $value, $binary[$i], $bit[$i]);
             }
 
             $line = '('.implode(',', $values).')';
@@ -207,10 +296,7 @@ class PhpMysqlDumper implements Dumper
                 $writer->write($prefix.implode(",\n", $buffer).";\n");
                 $buffer = [];
                 $bytes = 0;
-
-                if ($this->options->timeout > 0 && time() - $startedAt > $this->options->timeout) {
-                    throw new BackupException("Dump dihentikan karena melewati batas waktu {$this->options->timeout} detik.");
-                }
+                $this->checkTimeout($startedAt);
             }
         }
         $rows->closeCursor();
@@ -218,7 +304,157 @@ class PhpMysqlDumper implements Dumper
         if ($buffer !== []) {
             $writer->write($prefix.implode(",\n", $buffer).";\n");
         }
+
+        foreach ($deferred as $keyValues) {
+            $this->writeChunkedRow($pdo, $table, $prefix, $columns, $binary, $bit, $chunked, $key, $keyValues, $writer, $startedAt);
+        }
         $writer->write("\n");
+    }
+
+    /**
+     * @param  list<string>  $columns
+     * @param  list<bool>  $bit
+     * @param  list<int>  $chunked  posisi kolom BLOB/TEXT yang boleh dibaca per potongan
+     */
+    private function selectList(array $columns, array $bit, array $chunked): string
+    {
+        $select = [];
+        foreach ($columns as $i => $column) {
+            $name = $this->quoteName($column);
+            $select[] = match (true) {
+                // Bentuk nilai BIT berbeda antar driver/versi; sebagai angka selalu sama.
+                $bit[$i] => "{$name} + 0",
+                in_array($i, $chunked, true) => "IF(LENGTH({$name}) > ".self::LONG_VALUE_BYTES.", NULL, {$name})",
+                default => $name,
+            };
+        }
+        foreach ($chunked as $i) {
+            $select[] = 'LENGTH('.$this->quoteName($columns[$i]).') > '.self::LONG_VALUE_BYTES;
+        }
+
+        return implode(', ', $select);
+    }
+
+    /**
+     * Posisi kolom primary key di $columns, atau [] bila tabel tidak punya primary key yang
+     * semua kolomnya ikut di-dump.
+     *
+     * @param  list<string>  $columns
+     * @return list<int>
+     */
+    private function primaryKeyPositions(PDO $pdo, string $table, array $columns): array
+    {
+        $keys = $pdo->query('SHOW KEYS FROM '.$this->quoteName($table)." WHERE Key_name = 'PRIMARY'")->fetchAll(PDO::FETCH_ASSOC);
+        usort($keys, fn ($a, $b) => (int) $a['Seq_in_index'] <=> (int) $b['Seq_in_index']);
+
+        $positions = [];
+        foreach ($keys as $key) {
+            $position = array_search($key['Column_name'], $columns, true);
+            if ($position === false) {
+                return [];
+            }
+            $positions[] = $position;
+        }
+
+        return $positions;
+    }
+
+    /**
+     * Tulis satu baris yang punya nilai BLOB/TEXT besar. Nilai besar dibaca dengan SUBSTRING per
+     * LONG_VALUE_BYTES di transaksi yang sama, jadi memori tidak bergantung pada ukuran nilai.
+     *
+     * @param  list<string>  $columns
+     * @param  list<bool>  $binary
+     * @param  list<bool>  $bit
+     * @param  list<int>  $chunked
+     * @param  list<int>  $key
+     * @param  list<mixed>  $keyValues
+     */
+    private function writeChunkedRow(PDO $pdo, string $table, string $prefix, array $columns, array $binary, array $bit, array $chunked, array $key, array $keyValues, GzipWriter $writer, int $startedAt): void
+    {
+        $quotedTable = $this->quoteName($table);
+        $where = implode(' AND ', array_map(fn ($i) => $this->quoteName($columns[$i]).' <=> ?', $key));
+
+        $statement = $pdo->prepare("SELECT {$this->selectList($columns, $bit, $chunked)} FROM {$quotedTable} WHERE {$where}");
+        $statement->execute($keyValues);
+        $row = $statement->fetch(PDO::FETCH_NUM);
+        $statement->closeCursor();
+        if ($row === false) {
+            return;
+        }
+        $flags = array_combine($chunked, array_splice($row, count($columns)));
+
+        $writer->write($prefix.'(');
+        foreach ($row as $i => $value) {
+            if ($i > 0) {
+                $writer->write(',');
+            }
+            if ((string) ($flags[$i] ?? '0') !== '1') {
+                $writer->write($this->formatValue($pdo, $value, $binary[$i], $bit[$i]));
+
+                continue;
+            }
+
+            // SUBSTRING menghitung byte untuk BLOB dan karakter untuk TEXT; potongan TEXT
+            // ditulis sebagai string berdampingan ('a' 'b'), yang oleh MySQL digabung jadi satu.
+            $part = $pdo->prepare('SELECT SUBSTRING('.$this->quoteName($columns[$i]).', ?, '.self::LONG_VALUE_BYTES.") FROM {$quotedTable} WHERE {$where}");
+            $writer->write($binary[$i] ? '0x' : '');
+            for ($offset = 1, $first = true; ; $offset += self::LONG_VALUE_BYTES, $first = false) {
+                $part->execute([$offset, ...$keyValues]);
+                $chunk = $part->fetchColumn();
+                $part->closeCursor();
+                if (! is_string($chunk) || $chunk === '') {
+                    break;
+                }
+                $writer->write($binary[$i] ? bin2hex($chunk) : ($first ? '' : ' ').$pdo->quote($chunk));
+                unset($chunk);
+                $this->checkTimeout($startedAt);
+            }
+        }
+        $writer->write(");\n");
+    }
+
+    private function formatValue(PDO $pdo, mixed $value, bool $binary, bool $bit): string
+    {
+        return match (true) {
+            $value === null => 'NULL',
+            // BIT dibaca sebagai angka (kolom + 0) dan ditulis sebagai angka.
+            $bit => preg_match('/^\d+$/', (string) $value) ? (string) $value : '0',
+            $binary => $value === '' ? "''" : '0x'.bin2hex($value),
+            default => $pdo->quote((string) $value),
+        };
+    }
+
+    /**
+     * @param  list<mixed>  $row
+     * @param  list<bool>  $binary
+     * @param  list<bool>  $bit
+     */
+    private function writeLargeRow(PDO $pdo, string $prefix, array $row, array $binary, array $bit, GzipWriter $writer): void
+    {
+        $writer->write($prefix.'(');
+        foreach ($row as $i => $value) {
+            if ($i > 0) {
+                $writer->write(',');
+            }
+            if ($binary[$i] && is_string($value) && strlen($value) > self::INSERT_BYTES) {
+                $writer->write('0x');
+                for ($offset = 0, $length = strlen($value); $offset < $length; $offset += self::INSERT_BYTES) {
+                    $writer->write(bin2hex(substr($value, $offset, self::INSERT_BYTES)));
+                }
+            } else {
+                $writer->write($this->formatValue($pdo, $value, $binary[$i], $bit[$i]));
+            }
+            $row[$i] = null;
+        }
+        $writer->write(");\n");
+    }
+
+    private function checkTimeout(int $startedAt): void
+    {
+        if ($this->options->timeout > 0 && time() - $startedAt > $this->options->timeout) {
+            throw new BackupException("Dump dihentikan karena melewati batas waktu {$this->options->timeout} detik.");
+        }
     }
 
     /**
