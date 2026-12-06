@@ -1,6 +1,6 @@
 {
     "name": "manggcen/manggdb-backup",
-    "description": "Backup database MySQL/MariaDB dan PostgreSQL untuk Laravel: terkompres, bisa dipassword, disimpan ke local/S3, terjadwal otomatis.",
+    "description": "Backup database MySQL/MariaDB dan PostgreSQL untuk Laravel: terkompres, bisa dipassword, disimpan ke local/S3/Google Drive, terjadwal otomatis, restore dan uji restore dengan satu perintah.",
     "keywords": [
         "laravel",
         "backup",

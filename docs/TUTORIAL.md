@@ -25,11 +25,11 @@ Daftar isi:
 
 Setiap backup berjalan seperti ini:
 
-1. Database di-dump: `mysqldump`/`mariadb-dump` untuk MySQL/MariaDB, `pg_dump` untuk PostgreSQL. Bila `mysqldump` tidak bisa dipakai, MySQL/MariaDB di-dump dengan PHP murni.
+1. Database di-dump dari satu snapshot transaksi, jadi aplikasi tetap jalan dan semua tabel tersimpan pada titik waktu yang sama: `mysqldump`/`mariadb-dump` untuk MySQL/MariaDB, `pg_dump` untuk PostgreSQL. Bila `mysqldump` tidak bisa dipakai, MySQL/MariaDB di-dump dengan PHP murni. Yang ikut: tabel, isi, view, trigger, procedure, function, EVENT, dan SEQUENCE MariaDB.
 2. Hasilnya langsung dikompres gzip sambil berjalan, jadi tidak ada file SQL mentah besar di disk.
-3. File gzip dicek utuh sampai akhir.
+3. File gzip dicek utuh sampai akhir, dan checksum SHA-256-nya dicatat.
 4. Bila password diisi, file dibungkus zip AES-256.
-5. File disimpan ke setiap tujuan (local, S3, Google Drive), lalu ukurannya dicocokkan.
+5. File disimpan ke setiap tujuan (local, S3, Google Drive), lalu ukurannya dicocokkan. Bila ada tujuan yang gagal, backup dicatat **sebagian** dan file yang sama disusulkan otomatis setelah `MANGGDB_BACKUP_RETRY_AFTER` menit.
 6. Hasilnya dicatat di tabel `manggdb_backup_logs`, backup lama dihapus sesuai aturan simpan, dan email dikirim bila diatur.
 
 Backup otomatis tidak bergantung pada jam yang tepat. Setiap menit package mengecek: "jam backup sudah lewat dan belum ada backup sukses sejak jam itu?" Kalau server mati tepat di jam backup, backup tetap jalan begitu server menyala lagi.
@@ -222,6 +222,8 @@ Bisa lebih dari satu sekaligus. Kalau satu tujuan gagal, tujuan lain tetap diisi
 Disk `local` bawaan Laravel (`storage/app/private` di Laravel 11 ke atas). Cukup untuk percobaan, tetapi backup di server yang sama hilang bila servernya rusak. Pakai juga tujuan di luar server.
 
 Jangan pernah memakai disk `public`: isinya bisa diakses lewat internet. Panel menolak disk ini.
+
+File backup di disk local ditulis dengan izin 0600, jadi user lain di server yang sama (shared hosting) tidak bisa membacanya.
 
 ### S3, MinIO, Cloudflare R2, Wasabi
 
