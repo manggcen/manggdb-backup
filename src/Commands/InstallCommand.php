@@ -2,8 +2,13 @@
 
 namespace Manggcen\ManggdbBackup\Commands;
 
+use Manggcen\ManggdbBackup\Dumpers\DumperFactory;
+use Manggcen\ManggdbBackup\Support\DatabaseConfig;
+use Manggcen\ManggdbBackup\Support\DatabaseServer;
 use Manggcen\ManggdbBackup\Support\Panel;
 use Manggcen\ManggdbBackup\Support\Settings;
+use Manggcen\ManggdbBackup\Support\StreamingProcess;
+use Throwable;
 
 /**
  * Instalasi pertama: siapkan tabel, buat password panel dan PIN unduh. Orang yang menjalankan
@@ -33,6 +38,8 @@ class InstallCommand extends PackageCommand
                 return self::FAILURE;
             }
         }
+
+        $this->showDetected();
 
         if ($this->option('no-panel')) {
             $this->components->info('Terpasang tanpa panel. Periksa kesiapan server dengan php artisan manggdb-backup:check.');
@@ -79,6 +86,40 @@ class InstallCommand extends PackageCommand
         $this->line('  Lanjut: php artisan manggdb-backup:check');
 
         return self::SUCCESS;
+    }
+
+    /** Tampilkan apa yang terdeteksi di server ini dan cara yang akan dipakai, tanpa perlu diatur. */
+    private function showDetected(): void
+    {
+        $this->components->info('Terdeteksi di server ini');
+
+        $used = (array) config('manggdb-backup.connections', []);
+        foreach (array_unique(array_merge($used, array_keys((array) config('database.connections', [])))) as $connection) {
+            $server = DatabaseServer::detect($connection);
+            if (! in_array($connection, $used, true)) {
+                if ($server) {
+                    $this->components->twoColumnDetail("Koneksi {$connection}: {$server->label()}", '<fg=gray>tidak dibackup</>');
+                }
+
+                continue;
+            }
+            if (! $server) {
+                $this->components->twoColumnDetail("Koneksi {$connection}", '<fg=yellow;options=bold>tidak bisa dihubungi atau tidak didukung</>');
+
+                continue;
+            }
+
+            try {
+                $method = $this->laravel->make(DumperFactory::class)->make(DatabaseConfig::fromConnection($connection))->description();
+            } catch (Throwable $e) {
+                $method = '<fg=yellow;options=bold>'.$e->getMessage().'</>';
+            }
+            $this->components->twoColumnDetail("Koneksi {$connection}: {$server->label()}", "dibackup dengan {$method}");
+        }
+
+        $this->components->twoColumnDetail('Backup otomatis', StreamingProcess::canRun()
+            ? 'proses terpisah dari schedule:run'
+            : 'di dalam schedule:run (proc_open dimatikan)');
     }
 
     private function askNew(string $question, callable $valid, string $invalidMessage): ?string

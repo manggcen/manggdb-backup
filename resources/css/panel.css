@@ -210,6 +210,14 @@ textarea { min-height: 5rem; resize: vertical; }
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; }
 .check { display: flex; gap: .6rem; align-items: center; font-weight: 500; min-height: 44px; margin: 0; }
 .check input { width: 1.15rem; height: 1.15rem; accent-color: var(--accent); }
+.choice-note { display: block; font-weight: 400; font-size: .875rem; color: var(--muted); overflow-wrap: anywhere; }
+.choice-problem { color: var(--warn); }
+.check input { flex: none; }
+.check:has(input:disabled) { cursor: not-allowed; }
+.providers { margin: 0; display: grid; gap: .4rem; font-size: .875rem; }
+.providers div { display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: .75rem; }
+.providers dt { font-weight: 600; }
+.providers dd { margin: 0; color: var(--muted); }
 .error { color: var(--bad); font-size: .875rem; margin-top: .3rem; }
 .actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
 

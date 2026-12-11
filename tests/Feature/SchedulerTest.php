@@ -2,9 +2,13 @@
 
 namespace Manggcen\ManggdbBackup\Tests\Feature;
 
+use Illuminate\Console\Scheduling\CallbackEvent;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Carbon;
 use Manggcen\ManggdbBackup\BackupScheduler;
+use Manggcen\ManggdbBackup\ManggdbBackupServiceProvider;
 use Manggcen\ManggdbBackup\Models\BackupLog;
+use Manggcen\ManggdbBackup\Support\Paths;
 use Manggcen\ManggdbBackup\Tests\TestCase;
 
 class SchedulerTest extends TestCase
@@ -97,5 +101,25 @@ class SchedulerTest extends TestCase
         $commands = array_map(fn ($event) => $event->command, $schedule->events());
 
         $this->assertNotEmpty(array_filter($commands, fn ($c) => str_contains((string) $c, 'manggdb-backup:tick')));
+    }
+
+    public function test_schedule_runs_tick_in_process_when_proc_open_is_disabled(): void
+    {
+        config(['manggdb-backup.connections' => []]);
+        @unlink(Paths::tickFile());
+        $schedule = new Schedule();
+
+        ManggdbBackupServiceProvider::registerTick($schedule, false);
+
+        $event = $schedule->events()[0];
+        $this->assertInstanceOf(CallbackEvent::class, $event);
+        $this->assertFalse($event->runInBackground);
+        $this->assertSame('* * * * *', $event->expression);
+        $this->assertSame('manggdb-backup:tick', $event->getSummaryForDisplay());
+
+        $event->run($this->app);
+
+        $this->assertSame(0, $event->exitCode);
+        $this->assertFileExists(Paths::tickFile());
     }
 }

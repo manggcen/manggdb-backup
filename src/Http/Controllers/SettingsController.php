@@ -6,6 +6,8 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\View\View;
+use Manggcen\ManggdbBackup\Support\DatabaseConfig;
+use Manggcen\ManggdbBackup\Support\DatabaseServer;
 use Manggcen\ManggdbBackup\Support\Disks;
 use Manggcen\ManggdbBackup\Support\Settings;
 use Throwable;
@@ -61,7 +63,7 @@ class SettingsController
 
         $validator = Validator::make($input, [
             'connections' => ['required', 'array', 'min:1'],
-            'connections.*' => ['string', 'in:'.implode(',', array_keys($this->availableConnections()))],
+            'connections.*' => ['string', 'in:'.implode(',', $this->connectionNames())],
             'disks' => ['required', 'array', 'min:1'],
             'disks.*' => ['string', 'not_in:public'],
             'path' => ['required', 'string', 'max:200', 'regex:/^[A-Za-z0-9_.\/-]+$/', 'not_regex:/\.\./'],
@@ -93,10 +95,12 @@ class SettingsController
 
         // Disk harus ada setelah pengaturan S3/Drive baru diterapkan.
         $validator->after(function ($validator) use ($input) {
-            $known = array_keys($this->availableDisks($input));
+            $known = $this->availableDisks($input);
             foreach ($input['disks'] as $disk) {
-                if (! in_array($disk, $known, true)) {
+                if (! isset($known[$disk])) {
                     $validator->errors()->add('disks', "Disk {$disk} belum dikonfigurasi.");
+                } elseif ($known[$disk]['problem']) {
+                    $validator->errors()->add('disks', "{$known[$disk]['label']} ({$disk}). {$known[$disk]['problem']}");
                 }
             }
         });
@@ -186,54 +190,81 @@ class SettingsController
     }
 
     /**
-     * Disk yang bisa dipilih: semua disk aplikasi kecuali "public", plus S3/Drive dari panel.
+     * Tujuan yang bisa dipilih: semua disk aplikasi kecuali "public", plus S3/Drive dari panel.
+     * Keduanya selalu tampil, supaya bisa dicentang dan diisi dalam sekali simpan.
      *
      * @param  array<string, mixed>|null  $pending  input yang belum disimpan
-     * @return array<string, string> nama => keterangan
+     * @return array<string, array{label: string, detail: string, problem: ?string}>
      */
     private function availableDisks(?array $pending = null): array
     {
+        $configs = array_filter((array) config('filesystems.disks', []), fn ($disk, $name) => $name !== 'public' && is_array($disk), ARRAY_FILTER_USE_BOTH);
+
+        // Disk dari panel dinilai dari isian yang akan disimpan, bukan dari config request ini
+        // (yang masih memuat pengaturan lama).
+        unset($configs[Settings::S3_DISK], $configs[Settings::GDRIVE_DISK]);
+        [$s3, $gdrive] = $pending === null
+            ? [(array) $this->settings->get('s3', []), (array) $this->settings->get('gdrive', [])]
+            : [(array) $this->credentialsAfterSave('s3', (array) ($pending['s3'] ?? [])), (array) $this->credentialsAfterSave('gdrive', (array) ($pending['gdrive'] ?? []))];
+
         $disks = [];
-        foreach ((array) config('filesystems.disks', []) as $name => $disk) {
-            if ($name === 'public') {
-                continue;
-            }
-            $disks[$name] = match ($disk['driver'] ?? '') {
-                'local' => 'Folder di server ini',
-                's3' => ($disk['bucket'] ?? null) ? 'S3, bucket '.$disk['bucket'] : 'S3, bucket belum diisi',
-                'manggdb-google' => 'Google Drive',
-                default => (string) ($disk['driver'] ?? ''),
-            };
+        foreach ($configs as $name => $config) {
+            $disks[$name] = Disks::describe((string) $name, $config);
         }
-
-        if ($pending !== null) {
-            // Disk S3/Drive dari panel dinilai dari isian yang akan disimpan, bukan dari config
-            // request ini (yang masih memuat pengaturan lama).
-            unset($disks[Settings::S3_DISK], $disks[Settings::GDRIVE_DISK]);
-
-            $s3 = $this->credentialsAfterSave('s3', (array) ($pending['s3'] ?? []));
-            if (! empty($s3['bucket'])) {
-                $disks[Settings::S3_DISK] = 'S3, bucket '.$s3['bucket'];
-            }
-            $gdrive = $this->credentialsAfterSave('gdrive', (array) ($pending['gdrive'] ?? []));
-            if (! empty($gdrive['refresh_token'])) {
-                $disks[Settings::GDRIVE_DISK] = 'Google Drive';
-            }
-        }
+        $disks[Settings::S3_DISK] = Disks::describe(Settings::S3_DISK, ['driver' => 's3'] + $s3);
+        $disks[Settings::GDRIVE_DISK] = [
+            'label' => 'Google Drive dari panel ini',
+            'detail' => '',
+            'problem' => empty($gdrive['refresh_token']) ? 'Belum diatur: isi bagian Google Drive pada Pengaturan.' : null,
+        ];
 
         return $disks;
     }
 
-    /** @return array<string, string> */
+    /**
+     * Koneksi yang bisa dipilih, dengan server yang sebenarnya.
+     *
+     * @return array<string, array{detail: string, reachable: bool}>
+     */
     private function availableConnections(): array
     {
         $connections = [];
-        foreach ((array) config('database.connections', []) as $name => $connection) {
-            if (in_array($connection['driver'] ?? '', ['mysql', 'mariadb', 'pgsql'], true)) {
-                $connections[$name] = ($connection['driver'] ?? '').' '.($connection['database'] ?? '');
+        $seen = [];
+
+        foreach ($this->connectionNames() as $name) {
+            try {
+                $db = DatabaseConfig::fromConnection($name);
+            } catch (Throwable $e) {
+                $connections[$name] = ['detail' => $e->getMessage(), 'reachable' => false];
+
+                continue;
             }
+
+            $server = DatabaseServer::detect($name);
+            if (! $server) {
+                $connections[$name] = ['detail' => "{$db->database}, tidak bisa dihubungi", 'reachable' => false];
+
+                continue;
+            }
+
+            // Laravel membawa koneksi mysql dan mariadb yang sama-sama membaca DB_* di .env.
+            $key = implode('|', [$server->product, $db->host, $db->port, $db->socket, $db->database]);
+            $connections[$name] = [
+                'detail' => "{$server->label()}, database {$db->database}".(isset($seen[$key]) ? ". Sama dengan {$seen[$key]}, cukup centang salah satu" : ''),
+                'reachable' => true,
+            ];
+            $seen[$key] ??= $name;
         }
 
         return $connections;
+    }
+
+    /** @return list<string> */
+    private function connectionNames(): array
+    {
+        return array_keys(array_filter(
+            (array) config('database.connections', []),
+            fn ($connection) => in_array($connection['driver'] ?? '', ['mysql', 'mariadb', 'pgsql'], true),
+        ));
     }
 }

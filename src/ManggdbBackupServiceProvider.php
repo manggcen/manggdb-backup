@@ -4,6 +4,7 @@ namespace Manggcen\ManggdbBackup;
 
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Filesystem\FilesystemAdapter;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\ServiceProvider;
 use League\Flysystem\Filesystem;
@@ -11,6 +12,7 @@ use Manggcen\ManggdbBackup\GoogleDrive\DriveClient;
 use Manggcen\ManggdbBackup\GoogleDrive\GoogleDriveAdapter;
 use Manggcen\ManggdbBackup\Support\Panel;
 use Manggcen\ManggdbBackup\Support\Settings;
+use Manggcen\ManggdbBackup\Support\StreamingProcess;
 
 class ManggdbBackupServiceProvider extends ServiceProvider
 {
@@ -65,11 +67,28 @@ class ManggdbBackupServiceProvider extends ServiceProvider
         }
 
         if (config('manggdb-backup.schedule.enabled')) {
-            // Dicek tiap menit, bukan dailyAt(): tick sendiri yang menentukan perlu backup atau
-            // tidak, supaya backup yang terlewat (server mati di jamnya) tetap jalan belakangan.
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
-                $schedule->command('manggdb-backup:tick')->everyMinute()->runInBackground();
+                self::registerTick($schedule, StreamingProcess::canRun());
             });
         }
+    }
+
+    /**
+     * Dicek tiap menit, bukan dailyAt(): tick sendiri yang menentukan perlu backup atau tidak,
+     * supaya backup yang terlewat (server mati di jamnya) tetap jalan belakangan.
+     */
+    public static function registerTick(Schedule $schedule, bool $canRunProcesses): void
+    {
+        if ($canRunProcesses) {
+            $schedule->command('manggdb-backup:tick')->everyMinute()->runInBackground();
+
+            return;
+        }
+
+        // Hosting tanpa proc_open: $schedule->command() selalu gagal karena membuka proses baru,
+        // jadi tick dijalankan di dalam proses schedule:run itu sendiri.
+        $schedule->call(function (): void {
+            Artisan::call('manggdb-backup:tick');
+        })->name('manggdb-backup:tick')->everyMinute();
     }
 }

@@ -5,6 +5,7 @@ namespace Manggcen\ManggdbBackup\Dumpers;
 use Illuminate\Support\Facades\DB;
 use Manggcen\ManggdbBackup\Exceptions\BackupException;
 use Manggcen\ManggdbBackup\Support\DatabaseConfig;
+use Manggcen\ManggdbBackup\Support\DatabaseServer;
 use Manggcen\ManggdbBackup\Support\StreamingProcess;
 
 /**
@@ -60,7 +61,7 @@ class DumperFactory
     private function mysql(DatabaseConfig $db, DumpOptions $options): MysqlDumper
     {
         $configured = config('manggdb-backup.binaries.mysqldump');
-        $names = $db->driver === 'mariadb' ? ['mariadb-dump', 'mysqldump'] : ['mysqldump', 'mariadb-dump'];
+        $names = DatabaseServer::isMariaDb($db) ? ['mariadb-dump', 'mysqldump'] : ['mysqldump', 'mariadb-dump'];
 
         foreach ($names as $name) {
             foreach ($this->locator->candidates($name, $configured) as $path) {

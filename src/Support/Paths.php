@@ -33,6 +33,22 @@ final class Paths
 
     public static function tickFile(): string
     {
-        return storage_path('framework/manggdb-backup.tick');
+        return self::stateDirectory().'/tick';
+    }
+
+    public static function lockFile(): string
+    {
+        return self::stateDirectory().'/lock';
+    }
+
+    /** Di storage/app, yang di Laravel sudah diabaikan git: `git clean` saat deploy tidak menghapusnya. */
+    private static function stateDirectory(): string
+    {
+        $dir = storage_path('app/manggdb-backup');
+        if (! is_dir($dir)) {
+            @mkdir($dir, 0775, true);
+        }
+
+        return $dir;
     }
 }

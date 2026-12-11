@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.4 - 2026-12-12
+
+- Backup otomatis jalan di hosting yang mematikan `proc_open`: tick dijalankan di dalam proses `schedule:run`. Sebelumnya scheduler gagal setiap menit dan backup terjadwal tidak pernah berjalan.
+- `check` menandai `proc_open` yang dimatikan sebagai PERHATIAN, bukan GAGAL, karena MySQL/MariaDB tetap bisa dibackup.
+- Server database dideteksi langsung (MySQL, MariaDB, atau PostgreSQL beserta versinya) dan ditampilkan di `install`, `check`, dan panel. Server MariaDB yang dipakai lewat driver `mysql` otomatis memakai `mariadb-dump`/`mariadb` bila ada.
+- `install` menampilkan apa yang terdeteksi di server dan cara backup yang akan dipakai.
+- Panel membedakan **S3 dari panel ini** (`manggdb-s3`) dan **S3 dari file .env** (`s3`), menyebut penyedianya (AWS asli, IDCloudHost, dan lain-lain), dan memuat isian untuk tiap penyedia. Tujuan yang belum diatur tidak bisa dipilih, dan pesan gagalnya menyebut isian yang kurang.
+- S3 dan Google Drive dari panel bisa diisi dan dicentang dalam sekali simpan.
+- `check` memperingatkan bila file backup lokal bisa dibaca user lain, misalnya setelah `chmod` di skrip deploy.
+- File kunci dan penanda jadwal pindah ke `storage/app/manggdb-backup`, supaya tidak terhapus `git clean` saat deploy. File lama `storage/framework/manggdb-backup.*` boleh dihapus.
+
 ## v0.3.3 - 2026-12-06
 
 - Aplikasi yang membackup MySQL dan PostgreSQL sekaligus bisa menguji keduanya: `MANGGDB_BACKUP_VERIFY_CONNECTION` boleh berisi beberapa koneksi uji dipisah koma, dan setiap backup diuji ke koneksi yang jenisnya sama. Sebelumnya `verify` selalu gagal untuk salah satunya (SL4).

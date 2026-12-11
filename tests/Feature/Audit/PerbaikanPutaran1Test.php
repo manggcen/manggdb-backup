@@ -38,7 +38,7 @@ class PerbaikanPutaran1Test extends TestCase
             } catch (Throwable) {
             }
         }
-        $lock = storage_path('framework/manggdb-backup.lock');
+        $lock = \Manggcen\ManggdbBackup\Support\Paths::lockFile();
         if (is_file($lock)) {
             @chmod($lock, 0644);
         }
@@ -150,7 +150,7 @@ class PerbaikanPutaran1Test extends TestCase
             $this->markTestSkipped('root bisa membuka file apa pun.');
         }
 
-        $lock = storage_path('framework/manggdb-backup.lock');
+        $lock = \Manggcen\ManggdbBackup\Support\Paths::lockFile();
         @mkdir(dirname($lock), 0775, true);
         touch($lock);
         chmod($lock, 0444);

@@ -7,6 +7,7 @@ use Manggcen\ManggdbBackup\Dumpers\DumperFactory;
 use Manggcen\ManggdbBackup\Exceptions\BackupException;
 use Manggcen\ManggdbBackup\Exceptions\ClientIncompatibleException;
 use Manggcen\ManggdbBackup\Support\DatabaseConfig;
+use Manggcen\ManggdbBackup\Support\DatabaseServer;
 use Manggcen\ManggdbBackup\Support\DefinerFilter;
 use Manggcen\ManggdbBackup\Support\MysqlEngines;
 use Manggcen\ManggdbBackup\Support\MysqlOptionFile;
@@ -179,7 +180,7 @@ class Restorer
     private function mysql(DatabaseConfig $db): string
     {
         $configured = config('manggdb-backup.binaries.mysql');
-        $names = $db->driver === 'mariadb' ? ['mariadb', 'mysql'] : ['mysql', 'mariadb'];
+        $names = DatabaseServer::isMariaDb($db) ? ['mariadb', 'mysql'] : ['mysql', 'mariadb'];
 
         foreach ($names as $name) {
             if ($path = $this->locator->candidates($name, $configured)[0] ?? null) {

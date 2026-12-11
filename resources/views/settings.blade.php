@@ -56,7 +56,9 @@
         <div role="group" aria-labelledby="connections-label">
             <p class="field-title" id="connections-label">Database yang dibackup</p>
             @forelse ($availableConnections as $name => $info)
-                <label class="check"><input type="checkbox" name="connections[]" value="{{ $name }}" @checked(in_array($name, $checkedConnections, true))> {{ $name }} <span class="muted small">({{ $info }})</span></label>
+                {{-- Koneksi yang sudah dicentang tetap bisa diubah walau servernya sedang tidak bisa dihubungi. --}}
+                <label class="check"><input type="checkbox" name="connections[]" value="{{ $name }}" @checked(in_array($name, $checkedConnections, true)) @disabled(! $info['reachable'] && ! in_array($name, $checkedConnections, true))>
+                    <span>{{ $name }} <span class="choice-note">{{ $info['detail'] }}</span></span></label>
             @empty
                 <p class="muted">Tidak ada koneksi MySQL, MariaDB, atau PostgreSQL di config/database.php.</p>
             @endforelse
@@ -73,9 +75,12 @@
         <div role="group" aria-labelledby="disks-label">
             <p class="field-title" id="disks-label">Simpan ke</p>
             @foreach ($availableDisks as $name => $info)
-                <label class="check"><input type="checkbox" name="disks[]" value="{{ $name }}" @checked(in_array($name, $checkedDisks, true))> {{ $name }} <span class="muted small">({{ $info }})</span></label>
+                @php($fromPanel = in_array($name, [\Manggcen\ManggdbBackup\Support\Settings::S3_DISK, \Manggcen\ManggdbBackup\Support\Settings::GDRIVE_DISK], true))
+                <label class="check"><input type="checkbox" name="disks[]" value="{{ $name }}" @checked(in_array($name, $checkedDisks, true)) @disabled($info['problem'] && ! $fromPanel && ! in_array($name, $checkedDisks, true))>
+                    <span>{{ $info['label'] }} <span class="mono muted">{{ $name }}</span>
+                        <span class="choice-note @if ($info['problem']) choice-problem @endif">{{ $info['problem'] ?? $info['detail'] }}</span></span></label>
             @endforeach
-            <span class="hint">Disk S3 dan Google Drive di bawah muncul di daftar ini setelah disimpan.</span>
+            <span class="hint">S3 dari panel memakai isian di bagian <a href="#s3">S3</a> di bawah. S3 dari file .env memakai AWS_* di server. Cukup pakai salah satu.</span>
         </div>
         <div>
             <label for="path">Folder</label>
@@ -132,16 +137,24 @@
     </fieldset>
 
     <fieldset id="s3">
-        <legend>S3, MinIO, Cloudflare R2, Wasabi</legend>
-        <p class="muted small">Membuat disk <span class="mono">manggdb-s3</span>. Butuh paket league/flysystem-aws-s3-v3 di aplikasi. Kosongkan semua kolom untuk menghapus pengaturan S3.</p>
+        <legend>S3: AWS asli atau penyedia lain</legend>
+        <p class="muted small">Isian ini dipakai oleh tujuan <strong>S3 dari panel ini</strong> (<span class="mono">manggdb-s3</span>). Centang juga di <a href="#tujuan">Tujuan simpan</a>. Butuh paket league/flysystem-aws-s3-v3. Kosongkan semua kolom untuk menghapus pengaturan S3.</p>
+        <p class="small">Penyedia lain seperti IDCloudHost memakai cara yang sama dengan AWS. Bedanya hanya di endpoint dan path-style:</p>
+        <dl class="providers">
+            <div><dt>AWS asli</dt><dd>Endpoint dikosongkan, path-style tidak dicentang, region sesuai bucket.</dd></div>
+            <div><dt>IDCloudHost</dt><dd>Endpoint <span class="mono">https://is3.cloudhost.id</span>, path-style dicentang.</dd></div>
+            <div><dt>MinIO</dt><dd>Endpoint alamat server MinIO, path-style dicentang.</dd></div>
+            <div><dt>Cloudflare R2</dt><dd>Endpoint <span class="mono">https://ID-AKUN.r2.cloudflarestorage.com</span>, region <span class="mono">auto</span>.</dd></div>
+            <div><dt>Wasabi</dt><dd>Endpoint <span class="mono">https://s3.REGION.wasabisys.com</span>, region sama dengan di endpoint.</dd></div>
+        </dl>
         <div class="grid-2">
             <div><label for="s3k">Access key</label><input type="text" id="s3k" name="s3[key]" value="{{ $old('s3.key', $v['s3']['key'] ?? '') }}" autocomplete="off"></div>
             <div><label for="s3s">Secret key</label><input type="password" id="s3s" name="s3[secret]" autocomplete="new-password" placeholder="{{ $v['s3']['has_secret'] ? 'Tersimpan, kosongkan bila tidak diganti' : '' }}"></div>
             <div><label for="s3b">Bucket</label><input type="text" id="s3b" name="s3[bucket]" value="{{ $old('s3.bucket', $v['s3']['bucket'] ?? '') }}"></div>
             <div><label for="s3r">Region</label><input type="text" id="s3r" name="s3[region]" value="{{ $old('s3.region', $v['s3']['region'] ?? '') }}" placeholder="ap-southeast-1"></div>
-            <div><label for="s3e">Endpoint (selain AWS)</label><input type="url" id="s3e" name="s3[endpoint]" value="{{ $old('s3.endpoint', $v['s3']['endpoint'] ?? '') }}" placeholder="https://..."></div>
+            <div><label for="s3e">Endpoint (kosongkan untuk AWS asli)</label><input type="url" id="s3e" name="s3[endpoint]" value="{{ $old('s3.endpoint', $v['s3']['endpoint'] ?? '') }}" placeholder="https://..."></div>
         </div>
-        <label class="check"><input type="checkbox" name="s3[use_path_style_endpoint]" value="1" @checked(old('s3.use_path_style_endpoint', $v['s3']['use_path_style_endpoint'] ?? false))> Path-style endpoint (biasanya untuk MinIO)</label>
+        <label class="check"><input type="checkbox" name="s3[use_path_style_endpoint]" value="1" @checked(old('s3.use_path_style_endpoint', $v['s3']['use_path_style_endpoint'] ?? false))> Path-style endpoint (IDCloudHost, MinIO)</label>
     </fieldset>
 
     <fieldset id="gdrive">

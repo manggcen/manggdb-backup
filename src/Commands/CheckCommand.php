@@ -12,6 +12,7 @@ use Manggcen\ManggdbBackup\Exceptions\ClientIncompatibleException;
 use Manggcen\ManggdbBackup\Restore\Restorer;
 use Manggcen\ManggdbBackup\Support\Archiver;
 use Manggcen\ManggdbBackup\Support\DatabaseConfig;
+use Manggcen\ManggdbBackup\Support\DatabaseServer;
 use Manggcen\ManggdbBackup\Support\Disks;
 use Manggcen\ManggdbBackup\Support\Lock;
 use Manggcen\ManggdbBackup\Support\MysqlEngines;
@@ -32,7 +33,12 @@ class CheckCommand extends PackageCommand
         $this->components->info('Server');
         $this->result('PHP '.PHP_VERSION, version_compare(PHP_VERSION, '8.2.0', '>='), 'butuh PHP 8.2 atau lebih baru');
         $this->result('Ekstensi zlib', extension_loaded('zlib'));
-        $this->result('proc_open (untuk menjalankan mysqldump/pg_dump)', StreamingProcess::canRun(), 'dimatikan lewat disable_functions');
+        if (StreamingProcess::canRun()) {
+            $this->result('proc_open (untuk menjalankan mysqldump/pg_dump)', true);
+        } else {
+            // Bukan GAGAL: MySQL/MariaDB tetap dibackup. Koneksi PostgreSQL ditandai GAGAL di bagian Database.
+            $this->warnLine('proc_open dimatikan (disable_functions): MySQL/MariaDB dibackup dengan dump PHP murni, tetapi restore dan verify tidak bisa dijalankan di server ini');
+        }
         $this->checkTemporaryDirectory();
         $this->checkLock();
 
@@ -91,7 +97,11 @@ class CheckCommand extends PackageCommand
         try {
             $db = DatabaseConfig::fromConnection($connection);
             DB::connection($connection)->getPdo();
-            $this->result("{$connection}: terhubung ke {$db->driver} {$db->database}", true);
+            $server = DatabaseServer::detect($connection);
+            $this->result("{$connection}: terhubung ke ".($server?->label() ?? $db->driver)." {$db->database}", true);
+            if ($server?->product === DatabaseServer::MARIADB && $db->driver === 'mysql') {
+                $this->line('  <fg=gray>Server ini MariaDB walau driver di config "mysql". Backup menyesuaikan sendiri. Untuk aplikasinya, uji juga di MariaDB: sebagian query yang diterima MySQL ditolak MariaDB (mis. GROUP BY).</>');
+            }
         } catch (Throwable $e) {
             $this->result("{$connection}: koneksi", false, $e->getMessage());
 
@@ -176,6 +186,13 @@ class CheckCommand extends PackageCommand
             $storage->delete($path);
 
             $this->result("{$disk}: bisa ditulis ke ".trim((string) config('manggdb-backup.path'), '/'), true);
+
+            foreach ((array) config('manggdb-backup.connections', []) as $connection) {
+                if ($exposed = Disks::exposedFiles($disk, Paths::folder($connection))) {
+                    $this->warnLine(count($exposed)." file backup {$connection} di {$disk} bisa dibaca user lain di server ini");
+                    $this->line('  <fg=yellow>Biasanya karena chmod di skrip deploy. Kecualikan folder backup dari chmod, lalu jalankan: chmod 600 '.dirname($exposed[0]).'/*</>');
+                }
+            }
         } catch (Throwable $e) {
             $this->result($disk, false, $e->getMessage());
         }

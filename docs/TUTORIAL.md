@@ -72,8 +72,11 @@ Di skrip deploy (tanpa tanya-jawab), isi password dan PIN lewat opsi: `php artis
 `manggdb-backup:install` akan:
 
 1. Menjalankan migrate bila tabel package belum ada.
-2. Meminta **password panel** (minimal 10 karakter) dan **PIN unduh** (6 sampai 8 angka).
-3. Menyalakan panel dan menampilkan alamatnya.
+2. Mendeteksi server: database yang dipakai (MySQL, MariaDB, atau PostgreSQL, beserta versinya), cara backup yang bisa dipakai, dan cara menjalankan jadwal. Semuanya dipilih sendiri, tidak perlu diatur.
+3. Meminta **password panel** (minimal 10 karakter) dan **PIN unduh** (6 sampai 8 angka).
+4. Menyalakan panel dan menampilkan alamatnya.
+
+Hosting yang mematikan `proc_open` butuh langkah Composer yang sedikit berbeda, lihat [Shared hosting](#12-shared-hosting).
 
 Orang yang pertama kali menjalankan perintah ini adalah pemilik panel. Menjalankan `install` lagi tidak mengganti password maupun PIN. Simpan keduanya di tempat aman: keduanya disimpan sebagai hash, jadi tidak bisa dilihat lagi, hanya bisa diganti.
 
@@ -233,6 +236,25 @@ File backup di disk local ditulis dengan izin 0600, jadi user lain di server yan
 composer require league/flysystem-aws-s3-v3 "^3.0"
 ```
 
+**AWS asli atau penyedia lain?** Penyedia seperti IDCloudHost memakai cara yang sama dengan AWS S3. Yang membedakan hanya isian ini:
+
+| Penyedia | Endpoint | Path-style | Region |
+|---|---|---|---|
+| AWS asli | kosongkan | tidak | region bucket, mis. `ap-southeast-1` |
+| IDCloudHost | `https://is3.cloudhost.id` | ya | sesuai keterangan penyedia, mis. `ap-southeast-1` |
+| MinIO | alamat server MinIO | ya | `us-east-1` kecuali diubah di server |
+| Cloudflare R2 | `https://ID-AKUN.r2.cloudflarestorage.com` | tidak | `auto` |
+| Wasabi | `https://s3.REGION.wasabisys.com` | tidak | sama dengan di endpoint |
+
+**Isi di `.env` atau di panel?** Pilih salah satu. Keduanya adalah tujuan simpan yang berbeda:
+
+| Nama di panel | Nama disk | Kredensialnya dari |
+|---|---|---|
+| S3 dari file .env | `s3` | `AWS_*` di `.env` |
+| S3 dari panel ini | `manggdb-s3` | bagian S3 di Pengaturan panel, disimpan terenkripsi |
+
+Mengisi S3 di panel tetapi mencentang `s3` tidak akan jalan, begitu juga sebaliknya.
+
 **Cara A, lewat `.env`** (disk `s3` bawaan Laravel):
 
 ```env
@@ -240,14 +262,14 @@ AWS_ACCESS_KEY_ID=...
 AWS_SECRET_ACCESS_KEY=...
 AWS_DEFAULT_REGION=ap-southeast-1
 AWS_BUCKET=nama-bucket
-# Selain AWS (MinIO, R2, Wasabi):
+# Selain AWS asli (lihat tabel di atas):
 AWS_ENDPOINT=https://...
-AWS_USE_PATH_STYLE_ENDPOINT=true   # biasanya untuk MinIO
+AWS_USE_PATH_STYLE_ENDPOINT=true
 
 MANGGDB_BACKUP_DISKS=s3,local
 ```
 
-**Cara B, lewat panel**: isi bagian "S3, MinIO, Cloudflare R2, Wasabi" di Pengaturan. Panel membuat disk `manggdb-s3`. Simpan, centang `manggdb-s3` di Tujuan simpan, simpan lagi, lalu tekan "Uji tujuan simpan".
+**Cara B, lewat panel**: isi bagian S3 di Pengaturan, centang **S3 dari panel ini** di Tujuan simpan, simpan, lalu tekan "Uji tujuan simpan".
 
 Saran: buat access key khusus backup yang hanya boleh menulis, membaca, dan menghapus di bucket itu saja.
 
@@ -476,13 +498,47 @@ Email memakai pengaturan email aplikasi (`MAIL_MAILER`, `MAIL_HOST`, dan seterus
 
 ## 12. Shared hosting
 
+### Memasang di hosting tanpa `proc_open`
+
+Banyak shared hosting mematikan `proc_open`. Periksa dengan:
+
+```bash
+php -r 'var_dump(function_exists("proc_open"));'
+```
+
+Bila hasilnya `false`, Composer tidak bisa menjalankan skrip otomatis Laravel. Lewati skripnya lalu jalankan sendiri:
+
+```bash
+composer require manggcen/manggdb-backup --no-scripts
+php artisan package:discover
+php artisan manggdb-backup:install
+```
+
+Bila paket dipasang dari `composer.lock` saat deploy: `composer install --no-scripts`, `php artisan package:discover`, lalu `php artisan migrate --force`. Setelah mengubah `.env` di server yang memakai config cache, jalankan `php artisan optimize`.
+
+Selebihnya package menyesuaikan sendiri: database dibackup dengan dump PHP murni, dan jadwal berjalan di dalam `schedule:run`.
+
+### Skrip deploy yang menjalankan `chmod`
+
+File backup lokal ditulis dengan izin 0600. Skrip deploy yang menjalankan `chmod` ke seluruh `storage` membuka izin itu lagi. Kecualikan folder backup, misalnya:
+
+```bash
+find storage -path storage/app/private -prune -o -type f -exec chmod 664 {} +
+```
+
+### MariaDB di hosting
+
+Hosting sering memakai MariaDB walaupun `.env` berisi `DB_CONNECTION=mysql`. `manggdb-backup:check` menampilkan server yang sebenarnya. Backup menyesuaikan sendiri, tetapi uji juga aplikasinya di MariaDB: sebagian query yang diterima MySQL ditolak MariaDB, misalnya `GROUP BY` dengan mode `ONLY_FULL_GROUP_BY`.
+
+### Daftar cek
+
 Daftar cek sebelum memasang di shared hosting:
 
 | Cek | Bila tidak tersedia |
 |---|---|
 | PHP 8.2+, ekstensi `zlib`, `pdo` | Package tidak bisa dipasang. Minta upgrade PHP. |
 | Ekstensi `zip` dengan AES | Backup tidak bisa diberi password. `check` akan memberi tahu. |
-| `proc_open` aktif | MySQL/MariaDB otomatis memakai dump PHP murni. PostgreSQL tidak bisa dibackup. Restore dan verify tidak bisa dari server. |
+| `proc_open` aktif | MySQL/MariaDB otomatis memakai dump PHP murni, dan backup terjadwal berjalan di dalam proses `schedule:run` (tugas terjadwal lain di menit itu menunggu sampai backup selesai). PostgreSQL tidak bisa dibackup. Restore dan verify tidak bisa dari server. |
 | `mysqldump` ada | Otomatis memakai dump PHP murni (lebih lambat untuk database besar, hasil sama). |
 | Cron | Pakai URL pemicu ([bagian 5](#5-hosting-tanpa-cron-url-pemicu)). |
 | Batas waktu eksekusi | Backup lewat cron/CLI tidak kena batas waktu web. Lewat URL pemicu atau tombol panel, package meminta waktu tanpa batas, tetapi sebagian hosting tetap memotong proses panjang. Untuk database besar, pakai cron. |
@@ -527,7 +583,7 @@ Di hosting yang tidak memberi akses root, minta penyedia hosting mengaturnya.
 Jalankan `composer require league/flysystem-aws-s3-v3 "^3.0"` di aplikasi, lalu `manggdb-backup:check` lagi.
 
 **`File kunci ... tidak bisa dibuka (izin ditolak)`**
-Cron, web server, dan perintah artisan berjalan sebagai user berbeda, misalnya cron sebagai `root` dan web server sebagai `www-data`. Jalankan cron sebagai user web server (`crontab -u www-data -e`), atau beri izin tulis ke `storage/framework/manggdb-backup.lock` untuk keduanya. Panel juga memberi peringatan bila ada backup yang antri lebih dari 3 menit.
+Cron, web server, dan perintah artisan berjalan sebagai user berbeda, misalnya cron sebagai `root` dan web server sebagai `www-data`. Jalankan cron sebagai user web server (`crontab -u www-data -e`), atau beri izin tulis ke `storage/app/manggdb-backup/lock` untuk keduanya. Panel juga memberi peringatan bila ada backup yang antri lebih dari 3 menit.
 
 **Riwayat menunjukkan "Sebagian"**
 Backup tersimpan di sebagian tujuan. Keterangannya menyebut tujuan yang gagal dan alasannya. Perbaiki tujuannya (cek dengan tombol **Uji tujuan simpan** di Pengaturan); file yang sama disusulkan otomatis.

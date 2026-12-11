@@ -19,7 +19,7 @@ final class Lock
 
     public function acquire(): bool
     {
-        $path = $this->path ?? storage_path('framework/manggdb-backup.lock');
+        $path = $this->path ?? Paths::lockFile();
 
         if (! is_dir(dirname($path))) {
             @mkdir(dirname($path), 0775, true);

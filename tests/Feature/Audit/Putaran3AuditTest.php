@@ -35,7 +35,7 @@ class Putaran3AuditTest extends TestCase
             $this->markTestSkipped('root bisa membuka file apa pun.');
         }
         config(['manggdb-backup.connections' => []]);
-        $lock = storage_path('framework/manggdb-backup.lock');
+        $lock = \Manggcen\ManggdbBackup\Support\Paths::lockFile();
         @mkdir(dirname($lock), 0775, true);
         touch($lock);
         chmod($lock, 0444);

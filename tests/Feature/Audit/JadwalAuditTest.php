@@ -22,7 +22,7 @@ class JadwalAuditTest extends TestCase
     protected function tearDown(): void
     {
         Carbon::setTestNow();
-        $lock = storage_path('framework/manggdb-backup.lock');
+        $lock = \Manggcen\ManggdbBackup\Support\Paths::lockFile();
         if (is_file($lock)) {
             @chmod($lock, 0644);
         }
@@ -52,7 +52,7 @@ class JadwalAuditTest extends TestCase
             $this->markTestSkipped('root bisa membuka file apa pun.');
         }
 
-        $lock = storage_path('framework/manggdb-backup.lock');
+        $lock = \Manggcen\ManggdbBackup\Support\Paths::lockFile();
         @mkdir(dirname($lock), 0775, true);
         touch($lock);
         chmod($lock, 0444); // seperti file milik user cron, dibuka oleh user web
