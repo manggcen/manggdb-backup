@@ -17,7 +17,11 @@ final class Lock
     {
     }
 
-    public function acquire(): bool
+    /**
+     * @param  int  $waitSeconds  Lama menunggu bila kunci sedang dipegang proses lain (0 = langsung menyerah).
+     * @param  (callable(): void)|null  $onWait  Dipanggil sekali saat mulai menunggu.
+     */
+    public function acquire(int $waitSeconds = 0, ?callable $onWait = null): bool
     {
         $path = $this->path ?? Paths::lockFile();
 
@@ -34,10 +38,19 @@ final class Lock
             return false;
         }
 
-        if (! flock($handle, LOCK_EX | LOCK_NB)) {
-            fclose($handle);
+        $deadline = microtime(true) + max(0, $waitSeconds);
+        $waiting = false;
+        while (! flock($handle, LOCK_EX | LOCK_NB)) {
+            if (microtime(true) >= $deadline) {
+                fclose($handle);
 
-            return false;
+                return false;
+            }
+            if (! $waiting && $onWait) {
+                $onWait();
+            }
+            $waiting = true;
+            usleep(500_000);
         }
 
         $this->handle = $handle;

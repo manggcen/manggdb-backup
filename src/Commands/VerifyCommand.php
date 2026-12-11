@@ -9,6 +9,7 @@ use Manggcen\ManggdbBackup\Restore\DatabaseWiper;
 use Manggcen\ManggdbBackup\Restore\RemoteBackup;
 use Manggcen\ManggdbBackup\Restore\Restorer;
 use Manggcen\ManggdbBackup\Support\DatabaseConfig;
+use Illuminate\Support\Facades\Log;
 use Manggcen\ManggdbBackup\Support\Lock;
 use Throwable;
 
@@ -20,7 +21,8 @@ class VerifyCommand extends PackageCommand
 {
     protected $signature = 'manggdb-backup:verify
         {--connection= : Koneksi yang backupnya diuji (default: semua di config)}
-        {--disk= : Disk tempat backup (default: disk pertama di config)}';
+        {--disk= : Disk tempat backup (default: disk pertama di config)}
+        {--wait=600 : Detik menunggu bila backup lain sedang berjalan}';
 
     protected $description = 'Uji backup terbaru dengan me-restore-nya ke database uji, lalu kosongkan lagi.';
 
@@ -36,8 +38,12 @@ class VerifyCommand extends PackageCommand
         }
 
         $lock = new Lock();
-        if (! $lock->acquire()) {
-            $this->components->error($lock->error() ?? 'Backup sedang berjalan. Coba lagi setelah selesai.');
+        $wait = max(0, (int) $this->option('wait'));
+        if (! $lock->acquire($wait, fn () => $this->components->info('Backup lain sedang berjalan, menunggu selesai...'))) {
+            $message = $lock->error() ?? "Backup lain masih berjalan setelah ditunggu {$wait} detik. Coba lagi setelah selesai.";
+            $this->components->error($message);
+            // Saat dijadwalkan, output perintah tidak tersimpan: catat alasannya di log aplikasi.
+            Log::error('manggdb-backup:verify '.$message);
 
             return self::FAILURE;
         }

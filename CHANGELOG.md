@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.5 - 2026-12-12
+
+- `verify` dan `clean` yang dijadwalkan tepat di awal menit (misalnya `dailyAt('03:00')`) tidak lagi gagal acak. Sebelumnya keduanya berebut kunci dengan `tick` yang berjalan di menit yang sama, lalu langsung berhenti tanpa catatan di riwayat. Sekarang keduanya menunggu backup yang sedang berjalan sampai 10 menit (`--wait=` untuk mengubahnya). Bila tetap gagal, alasannya ditulis ke log aplikasi.
+
 ## v0.3.4 - 2026-12-12
 
 - Backup otomatis jalan di hosting yang mematikan `proc_open`: tick dijalankan di dalam proses `schedule:run`. Sebelumnya scheduler gagal setiap menit dan backup terjadwal tidak pernah berjalan.

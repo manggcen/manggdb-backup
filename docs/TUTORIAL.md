@@ -487,6 +487,8 @@ use Illuminate\Support\Facades\Schedule;
 Schedule::command('manggdb-backup:verify')->weeklyOn(0, '04:00');
 ```
 
+Bila saat itu backup sedang berjalan, verify menunggu sampai backup selesai (paling lama 10 menit, ubah dengan `--wait=` dalam detik). Bila tetap gagal, alasannya ditulis ke log aplikasi (`storage/logs/laravel.log`). `clean` juga begitu.
+
 ## 11. Email pemberitahuan
 
 ```env
